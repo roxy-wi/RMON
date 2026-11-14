@@ -3,7 +3,7 @@ name: Docker image and Helm chart
 on:
   workflow_dispatch:
   push:
-    branches: [main, release/1.4.0]
+    branches: [main, release/1.4.0, release/2.0]
     tags: ['helm-*']
     paths:
       - 'helm/**'
@@ -12,7 +12,7 @@ on:
       - 'Dockerfile'
       - '.github/workflows/helm-oci.yml'
   pull_request:
-    branches: [main, release/1.4.0]
+    branches: [main, release/1.4.0, release/2.0]
 
 permissions:
   contents: read

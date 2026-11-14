@@ -54,7 +54,7 @@ def test_default_deployment_uses_published_web_image_and_separates_tls(compose_c
     config = compose_config()
     assert set(config['services']) == {'web', 'proxy', 'scheduler', 'operations'}
     web, proxy = config['services']['web'], config['services']['proxy']
-    assert web['image'] == 'ghcr.io/roxy-wi/rmon/rmon-web:1.4.0'
+    assert web['image'] == 'ghcr.io/roxy-wi/rmon/rmon-web:2.0'
     assert proxy['image'] == 'rmon-proxy:local'
     assert not web.get('ports')
     assert '/etc/ssl/certs/rmon' not in mounts(web)

@@ -91,7 +91,7 @@ function page(t, options = {}) {
         for (const name of ['jquery-3.6.0.min.js', 'jquery-ui.min.js']) w.eval(fs.readFileSync(path.join(root, 'app/static/js', name), 'utf8'));
         w.jQuery('select').selectmenu(); w.jQuery('input[type=checkbox]').checkboxradio(); w.jQuery('button').button();
     }
-    w.eval(code('client_contract')); w.eval(code('client_checks')); w.RmonClientChecks.init();
+    w.eval(code('client_contract')); w.eval(code('client_presets')); w.eval(code('client_checks')); w.RmonClientChecks.init();
     const get = id => d.getElementById('cc-' + id);
     const change = (id, value) => { get(id).value = value; get(id).dispatchEvent(new w.Event('change', {bubbles: true})); };
     const input = (node, value) => { node.value = value; node.dispatchEvent(new w.Event('input', {bubbles: true})); };
@@ -118,6 +118,84 @@ test('report chart follows theme changes without fetching the report again', asy
     assert.equal(chart.options.scales.x.ticks.color, '#4a4a4a');
     assert.equal(ui.calls.length, calls);
     assert.equal(ui.charts.length, 1);
+});
+
+test('notification editor saves typed conditions, filters and channel selection', async t => {
+    let saved;
+    const ui = page(t, {intercept(call) {
+        if (call.route.endsWith('/alert-channels')) return json({items: [{kind: 'telegram', id: 3, name: 'Operations'}]});
+        if (call.route.endsWith('/alerts')) {
+            if (call.method === 'POST') { saved = call.payload; return json({id: 1, ...saved}, 201); }
+            return json({items: []});
+        }
+        if (call.route.endsWith('/incidents')) return json({items: [], next_before_id: null});
+    }});
+    await until(() => ui.get('project').value === '1');
+    ui.get('tab-alerts').click();
+    await until(() => ui.get('alerts-state').textContent === 'No notification rules yet.');
+    ui.get('new-alert').click();
+    await until(() => ui.get('alert-dialog').open);
+    const form = ui.get('alert-form');
+    form.elements.name.value = 'Slow catalog';
+    form.elements.threshold.value = '200';
+    const filter = ui.get('alert-filters').querySelector('[data-name="cached"]');
+    filter.querySelector('[data-mode]').value = 'equals';
+    filter.querySelector('[data-value]').value = 'false';
+    ui.get('alert-channels').querySelector('input').checked = true;
+    ui.submit('alert');
+    await until(() => saved);
+    assert.equal(saved.check_id, 10);
+    assert.equal(saved.config.threshold, 200);
+    assert.equal(saved.config.window_minutes, 5);
+    assert.equal(saved.config.filters.cached, false);
+    assert.deepEqual(saved.config.channels, [{kind: 'telegram', id: 3}]);
+    await until(() => !ui.get('alert-dialog').open && ui.get('panel-alerts').getAttribute('aria-busy') === 'false');
+});
+
+test('notification editor rejects missing channels and preserves values after failure', async t => {
+    let writes = 0;
+    const ui = page(t, {intercept(call) {
+        if (call.route.endsWith('/alert-channels')) return json({items: [{kind: 'email', id: 9, name: 'Team'}]});
+        if (call.route.endsWith('/alerts')) {
+            if (call.method === 'POST') { writes++; return json({error: 'storage_unavailable'}, 503); }
+            return json({items: []});
+        }
+        if (call.route.endsWith('/incidents')) return json({items: [], next_before_id: null});
+    }});
+    await until(() => ui.get('project').value === '1');
+    ui.get('tab-alerts').click(); ui.get('new-alert').click();
+    await until(() => ui.get('alert-dialog').open);
+    const form = ui.get('alert-form');
+    form.elements.name.value = 'Error rate'; form.elements.threshold.value = '5';
+    form.elements.statistic.value = 'error_rate';
+    form.elements.statistic.dispatchEvent(new ui.w.Event('change'));
+    assert.equal(form.elements.outcome.value, 'all');
+    ui.submit('alert');
+    await until(() => !form.querySelector('.cc-form-error').hidden);
+    assert.equal(writes, 0);
+    ui.get('alert-channels').querySelector('input').checked = true;
+    ui.submit('alert');
+    await until(() => writes === 1 && ui.get('alert-dialog').dataset.busy === 'false');
+    assert.equal(form.elements.name.value, 'Error rate');
+    assert.equal(ui.get('alert-dialog').open, true);
+});
+
+test('notification history escapes untrusted text and retries only through its project', async t => {
+    let retried = false;
+    const ui = page(t, {intercept(call) {
+        if (call.route.endsWith('/alerts')) return json({items: []});
+        if (call.route.endsWith('/incidents')) return json({items: [{id: 7, opened_us: 1790496000000000, closed_us: null,
+            snapshot: {name: '<img src=x onerror=alert(1)>', check_name: 'Catalog', config: {environment: 'production'}},
+            deliveries: [{channel: 'telegram', level: 'warning', status: 'failed'}]}], next_before_id: null});
+        if (call.route === '/1/incidents/7/retry') { retried = true; return new Response(null, {status: 204}); }
+    }});
+    await until(() => ui.get('project').value === '1');
+    ui.get('tab-alerts').click();
+    await until(() => ui.get('incidents').querySelector('button'));
+    assert.equal(ui.get('incidents').querySelector('img'), null);
+    ui.get('incidents').querySelector('button').click();
+    await until(() => retried);
+    await settle();
 });
 
 test('project receiver is saved and changes only that project integration example', async t => {
@@ -567,6 +645,85 @@ test('browser example retries identical event bodies and stops on permanent erro
     assert.equal(calls.length, 1); assert.equal(results[0].status, 422);
 });
 
+test('metadata edits keep the definition and detect stale changes', async t => {
+    let saved, fail = true;
+    const ui = page(t, {intercept(call) {
+        if (call.method === 'PATCH' && call.route === '/1/checks/10') {
+            saved = call.payload;
+            return fail ? json({error: 'check_changed', message: 'Reload'}, 409) :
+                json({id: 10, code: 'catalog.load', name: saved.name, description: saved.description, current_version: 1});
+        }
+    }});
+    await until(() => ui.get('project').value === '1');
+    ui.get('tab-report').click(); await until(() => !ui.get('report-data').hidden);
+    ui.get('edit-metadata').click();
+    const form = ui.get('metadata-form');
+    ui.input(form.elements.name, 'Product catalog');
+    ui.input(form.elements.description, 'Page loading');
+    ui.submit('metadata');
+    await until(() => !form.querySelector('.cc-form-error').hidden);
+    assert.ok(ui.get('metadata-dialog').open);
+    assert.deepEqual(saved, {name: 'Product catalog', description: 'Page loading', previous_name: 'Catalog', previous_description: ''});
+    fail = false; ui.submit('metadata');
+    await until(() => !ui.get('metadata-dialog').open);
+    await until(() => ui.get('report-check').selectedOptions[0].textContent.includes('Product catalog'));
+    await until(() => !ui.get('report-data').hidden); await settle();
+    assert.equal(ui.calls.filter(call => call.method === 'POST' && call.route.endsWith('/definitions')).length, 0);
+});
+
+test('native examples embed the selected contract and preserve custom string values', t => {
+    const dom = new JSDOM('', {runScripts: 'outside-only'}); t.after(() => dom.window.close());
+    dom.window.eval(code('client_contract')); const contract = dom.window.RmonClientContract;
+    const event = contract.example(definition(), 'catalog.load', 3, 'staging', 'android');
+    event.context.note = 'Quotes: " and \\; Привет\nline';
+    for (const format of ['dotnet', 'android']) {
+        const source = contract.snippet(format, 'https://collector.test/events', token, event);
+        const literal = source.match(/(?:JsonNode\.Parse|new JSONObject)\((".*")\)/)[1];
+        const body = JSON.parse(JSON.parse(literal));
+        assert.deepEqual(body, {schema_version: 1, project_key: token, events: [clone(event)]});
+        assert.ok(source.includes('https://collector.test/events'));
+    }
+});
+
+test('generated .NET example compiles and retries a compatible observation', {skip: process.platform !== 'win32'}, async t => {
+    const {createServer} = require('node:http');
+    const {execFile} = require('node:child_process');
+    const {promisify} = require('node:util');
+    const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rmon-dotnet-'));
+    t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+    const bodies = [];
+    const server = createServer((request, response) => {
+        let body = '';
+        request.setEncoding('utf8');
+        request.on('data', chunk => { body += chunk; });
+        request.on('end', () => {
+            bodies.push(body);
+            response.writeHead(bodies.length === 1 ? 429 : 202, {'Retry-After': '0'});
+            response.end('{}');
+        });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const dom = new JSDOM('', {runScripts: 'outside-only'}); t.after(() => dom.window.close());
+    dom.window.eval(code('client_contract')); const contract = dom.window.RmonClientContract;
+    const event = contract.example(definition(), 'catalog.load', 1, 'production', 'windows');
+    const source = path.join(directory, 'RmonTelemetry.cs'), runner = path.join(directory, 'run.ps1');
+    fs.writeFileSync(source, contract.snippet('dotnet', `http://127.0.0.1:${server.address().port}/events`, token, event));
+    fs.writeFileSync(runner, `param($source)
+$ErrorActionPreference = 'Stop'
+Add-Type -Path $source -ReferencedAssemblies (Get-ChildItem (Join-Path $PSHOME 'ref') -Filter '*.dll').FullName
+if (-not [RmonTelemetry]::SendObservationAsync([System.Threading.CancellationToken]::None).GetAwaiter().GetResult()) { throw 'Sending failed' }
+`);
+    await promisify(execFile)('pwsh', ['-NoProfile', '-File', runner, source], {timeout: 20000});
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[0], bodies[1]);
+    const sent = JSON.parse(bodies[0]).events[0];
+    assert.match(sent.observed_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,6}Z$/);
+    assert.ok(Math.abs(Date.now() - Date.parse(sent.observed_at)) < 20000);
+    assert.equal(sent.context.platform, 'windows');
+    assert.notEqual(sent.event_id, event.event_id);
+});
+
 test('curl quotes apostrophes safely and has no spurious continuation characters', t => {
     const dom = new JSDOM('', {runScripts: 'outside-only'}); t.after(() => dom.window.close());
     dom.window.eval(code('client_contract')); const contract = dom.window.RmonClientContract;
@@ -574,4 +731,64 @@ test('curl quotes apostrophes safely and has no spurious continuation characters
     const snippet = contract.snippet('curl', 'https://collector.test/events', token, event);
     assert.ok(snippet.includes("a'\"'\"' $(not-a-command)")); assert.ok(!snippet.includes('\n+'));
     assert.ok(snippet.includes('--retry-max-time 60'));
+});
+
+for (const preset of ['page_load', 'http_reachability', 'javascript_errors', 'operation']) {
+    test('template creates a compatible check and offers a working collector: ' + preset, async t => {
+        const ui = page(t);
+        await until(() => ui.get('project').value === '1');
+        ui.get('new-check').click(); ui.change('template', preset);
+        assert.equal(ui.get('definition-fields').open, false);
+        const definition = ui.w.RmonClientPresets.create(preset, value => value).definition;
+        assert.ok(ui.get('definition-form').elements.name.value);
+        ui.submit('definition');
+        await until(() => !ui.get('definition-dialog').open && ui.get('collector').value === preset);
+        const saved = ui.calls.find(call => call.method === 'POST' && call.route === '/1/checks').payload;
+        assert.ok(ui.w.RmonClientPresets.compatible(preset, saved.definition));
+        assert.deepEqual(Object.keys(saved.definition.metrics), Object.keys(definition.metrics));
+        assert.equal(ui.get('example-format').value, 'browser');
+        assert.ok(ui.get('example').textContent.startsWith('<script>'));
+        ui.get('new-key').click();
+        const keyForm = ui.get('key-form');
+        assert.equal(keyForm.elements.allow_no_origin.checked, false);
+        ui.submit('key');
+        await until(() => !keyForm.querySelector('.cc-form-error').hidden);
+        assert.equal(ui.calls.filter(call => call.route === '/1/keys' && call.method === 'POST').length, 0);
+        ui.input(keyForm.elements.origins, 'https://shop.test');
+        keyForm.elements.allow_no_origin.checked = true; ui.submit('key');
+        await until(() => !ui.get('key-dialog').open && !ui.get('copy-example').disabled);
+        assert.ok(ui.get('example').textContent.includes(token));
+        ui.input(ui.get('example-env'), 'staging');
+        assert.equal(ui.get('copy-example').disabled, true);
+        assert.ok(ui.get('example-state').textContent.includes('key does not allow'));
+        ui.input(ui.get('example-env'), 'production');
+        assert.equal(ui.get('copy-example').disabled, false);
+        if (['page_load', 'javascript_errors'].includes(preset)) {
+            assert.ok([...ui.get('example-format').options].find(option => option.value === 'android').disabled);
+        } else {
+            ui.change('example-format', 'dotnet');
+            assert.equal(ui.get('example-platform').value, 'windows');
+            if (preset === 'http_reachability') {
+                assert.equal(ui.get('copy-example').disabled, true);
+                ui.input(ui.get('target'), 'https://shop.test/health');
+                assert.equal(ui.get('copy-example').disabled, false);
+                assert.ok(ui.get('example').textContent.includes('HttpMethod.Head'));
+            } else assert.ok(ui.get('example').textContent.includes('double durationMs, bool success'));
+        }
+        ui.change('example-format', 'json');
+        assert.ok(ui.get('example-hint').textContent.includes('Example values'));
+        assert.equal(JSON.parse(ui.get('example').textContent).events[0].check, saved.code);
+        ui.change('collector', '');
+        assert.equal(ui.get('target-field').hidden, true);
+    });
+}
+
+test('changed template metrics use custom measurements instead of an incompatible collector', async t => {
+    const ui = page(t); await until(() => ui.get('project').value === '1');
+    ui.get('new-check').click(); ui.change('template', 'operation');
+    ui.input(ui.get('duration-max'), '50'); ui.submit('definition');
+    await until(() => !ui.get('definition-dialog').open && ui.get('connect-check').value === '11');
+    await until(() => ui.get('example').textContent.includes('operation.duration'));
+    assert.equal(ui.get('collector').value, '');
+    assert.ok(ui.get('example-hint').textContent.includes('Example values'));
 });

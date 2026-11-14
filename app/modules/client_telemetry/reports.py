@@ -4,7 +4,8 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from peewee import Case, MySQLDatabase, PostgresqlDatabase, fn
+from peewee import Case, DatabaseError, MySQLDatabase, PostgresqlDatabase, SqliteDatabase, fn
+from psycopg2.errors import QueryCanceled
 
 from app.modules.client_telemetry import service
 from app.modules.client_telemetry.contract import MINUTE_US, AGGREGATE_DAYS
@@ -26,8 +27,34 @@ REPORT_SECONDS = 10
 def snapshot():
     # READ COMMITTED could mix two publications between pages of one report.
     options = {'isolation_level': 'REPEATABLE READ'} if isinstance(conn, (PostgresqlDatabase, MySQLDatabase)) else {}
-    with conn.atomic(**options):
-        yield
+    deadline = time.monotonic() + REPORT_SECONDS
+    sqlite = None
+    try:
+        with conn.atomic(**options):
+            if isinstance(conn, PostgresqlDatabase):
+                conn.execute_sql("SELECT set_config('statement_timeout', %s, true)", [str(int(REPORT_SECONDS * 1000))])
+            elif isinstance(conn, MySQLDatabase):
+                if 'MariaDB' in conn.connection().server_version:
+                    conn.execute_sql('SET SESSION max_statement_time = %s', [REPORT_SECONDS])
+                else:
+                    conn.execute_sql('SET SESSION max_execution_time = %s', [int(REPORT_SECONDS * 1000)])
+            elif isinstance(conn, SqliteDatabase):
+                sqlite = conn.connection()
+                sqlite.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
+            yield
+    except (DatabaseError, QueryCanceled) as error:
+        original = getattr(error, 'orig', error)
+        if (isinstance(original, QueryCanceled) or getattr(original, 'pgcode', None) == '57014'
+                or error.args and error.args[0] in (3024, 1969)
+                or sqlite is not None and str(error) == 'interrupted'):
+            raise service.TelemetryError(422, 'report_too_large', 'Narrow the time range or add filters to this report') from None
+        raise
+    finally:
+        if sqlite is not None:
+            sqlite.set_progress_handler(None, 0)
+        # MySQL limits are session-scoped; do not leak them to later operations.
+        if isinstance(conn, MySQLDatabase):
+            conn.close()
 
 
 class Budget:

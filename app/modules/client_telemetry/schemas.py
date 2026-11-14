@@ -98,6 +98,13 @@ class CheckInput(Contract):
     definition: Definition
 
 
+class CheckMetadata(Contract):
+    name: Label
+    description: Annotated[str, Field(max_length=1000)] = ''
+    previous_name: Label
+    previous_description: Annotated[str, Field(max_length=1000)] = ''
+
+
 class KeyInput(Contract):
     name: Label
     checks: list[Annotated[str, Field(pattern=r'^[a-z][a-z0-9_.]{0,63}$')]] = Field(min_length=1, max_length=100)

@@ -36,6 +36,9 @@ def test_client_workspace_renders_localized_controls_and_navigation(client, auth
     assert 'cc-preset-labels' in text
     assert strings['preset_page_load_name']
     assert strings['preset_http_reachability_metric_duration_ms']
+    assert {'cc-template', 'cc-collector', 'cc-target', 'cc-example-hint'} <= set(Document(text).ids)
+    assert strings['custom_template'] in text
+    assert 'client_presets.js' in text
 
 
 @pytest.mark.ui

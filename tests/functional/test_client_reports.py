@@ -5,7 +5,8 @@ from decimal import Decimal
 from unittest.mock import Mock, call
 
 import pytest
-from peewee import OperationalError
+from peewee import OperationalError, PostgresqlDatabase, SqliteDatabase
+from psycopg2.errors import QueryCanceled
 
 from test_client_management import setup
 from app.modules.client_telemetry import distributions, reports, service
@@ -33,7 +34,8 @@ def test_mysql_report_snapshot_keeps_repeatable_read(mysql_snapshot):
     with reports.snapshot():
         assert database.in_transaction()
     assert driver.cursor.return_value.execute.call_args_list == [
-        call('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'), call('BEGIN'), call('COMMIT'),
+        call('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'), call('BEGIN'),
+        call('SET SESSION max_execution_time = %s', [10000]), call('COMMIT'),
     ]
     assert not database.in_transaction()
     connect.assert_called_once_with()
@@ -52,19 +54,21 @@ def test_mysql_report_snapshot_reapplies_isolation_after_reconnect(mysql_snapsho
     first_driver.close.assert_called_once_with()
     assert connect.call_count == 2
     assert second_driver.cursor.return_value.execute.call_args_list == [
-        call('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'), call('BEGIN'), call('COMMIT'),
+        call('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'), call('BEGIN'),
+        call('SET SESSION max_execution_time = %s', [10000]), call('COMMIT'),
     ]
 
 
 def test_mysql_report_snapshot_does_not_retry_inside_transaction(mysql_snapshot):
     database, driver, connect = mysql_snapshot
-    driver.cursor.return_value.execute.side_effect = [None, None,
+    driver.cursor.return_value.execute.side_effect = [None, None, None,
         OperationalError(2013, 'Lost connection to MySQL server'), None]
     with pytest.raises(OperationalError, match='Lost connection'):
         with reports.snapshot():
             database.execute_sql('SELECT 1')
     assert driver.cursor.return_value.execute.call_args_list == [
         call('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'), call('BEGIN'),
+        call('SET SESSION max_execution_time = %s', [10000]),
         call('SELECT 1', ()), call('ROLLBACK'),
     ]
     connect.assert_called_once_with()
@@ -87,6 +91,63 @@ def test_mysql_default_transaction_still_works(mysql_snapshot):
         assert database.in_transaction()
     assert driver.cursor.return_value.execute.call_args_list == [call('BEGIN'), call('COMMIT')]
     connect.assert_called_once_with()
+
+
+@pytest.mark.parametrize('version,statement,limit', [
+    ('8.4.0', 'max_execution_time', 10000), ('10.11.6-MariaDB', 'max_statement_time', 10),
+])
+def test_mysql_timeout_is_scoped_to_the_report_connection(mysql_snapshot, version, statement, limit):
+    database, driver, _ = mysql_snapshot
+    driver.server_version = version
+    with pytest.raises(service.TelemetryError) as error:
+        with reports.snapshot():
+            raise OperationalError(3024, 'Query execution was interrupted')
+    assert error.value.code == 'report_too_large'
+    assert call('SET SESSION ' + statement + ' = %s', [limit]) in driver.cursor.return_value.execute.call_args_list
+    driver.close.assert_called_once_with()
+    assert database.is_closed()
+
+
+def test_sqlite_report_interrupts_expensive_query_and_restores_connection(monkeypatch):
+    database = SqliteDatabase(':memory:')
+    monkeypatch.setattr(reports, 'conn', database)
+    monkeypatch.setattr(reports, 'REPORT_SECONDS', .01)
+    try:
+        with pytest.raises(service.TelemetryError) as error:
+            with reports.snapshot():
+                database.execute_sql('WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT sum(x) FROM n').fetchone()
+        assert error.value.code == 'report_too_large'
+        assert not database.in_transaction()
+        assert database.execute_sql('SELECT 1').fetchone() == (1,)
+    finally:
+        database.close()
+
+
+def test_report_handles_unwrapped_postgres_timeout(monkeypatch):
+    database = SqliteDatabase(':memory:')
+    monkeypatch.setattr(reports, 'conn', database)
+    try:
+        with pytest.raises(service.TelemetryError) as error:
+            with reports.snapshot():
+                # Peewee 3.17 can let the driver's QueryCanceled pass through.
+                raise QueryCanceled('canceling statement due to statement timeout')
+        assert error.value.code == 'report_too_large'
+        assert not database.in_transaction()
+        assert database.execute_sql('SELECT 1').fetchone() == (1,)
+    finally:
+        database.close()
+
+
+def test_postgres_timeout_rolls_back_and_restores_session_limit(monkeypatch):
+    if not isinstance(reports.conn, PostgresqlDatabase):
+        pytest.skip('Requires the PostgreSQL test database')
+    original = reports.conn.execute_sql('SHOW statement_timeout').fetchone()[0]
+    monkeypatch.setattr(reports, 'REPORT_SECONDS', .01)
+    with pytest.raises(service.TelemetryError) as error:
+        with reports.snapshot():
+            reports.conn.execute_sql('SELECT pg_sleep(0.1)')
+    assert error.value.code == 'report_too_large'
+    assert reports.conn.execute_sql('SHOW statement_timeout').fetchone()[0] == original
 
 
 @pytest.fixture

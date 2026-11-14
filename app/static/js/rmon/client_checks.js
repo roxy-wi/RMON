@@ -12,13 +12,13 @@ window.RmonClientChecks = (() => {
         const presetLabels = JSON.parse($('preset-labels').textContent);
         function presetLabel(key, value, replacements = {}) {
             const format = text => Object.entries(replacements).reduce((text, [name, value]) => text.replaceAll('{' + name + '}', () => value), text);
-            const aliases = presetLabels[key] || [];
+            const aliases = [...(presetLabels[key] || []), ...(presetLabels[key.replace(/_(name|description)$/, '_legacy_$1')] || [])];
             if (!aliases.some(alias => format(alias) === value || key === 'preset_site_description' && format(alias) + '.' === value)) return value;
             return format(t(key));
         }
         function checkLabel(check, field, value) {
-            if (!check || !['page.load', 'http.reachability'].includes(check.code)) return value;
-            return presetLabel('preset_' + check.code.replaceAll('.', '_') + '_' + field, value);
+            const preset = window.RmonClientPresets.list.find(item => item.code === check?.code);
+            return preset ? presetLabel('preset_' + preset.id + '_' + field, value) : value;
         }
         const checkName = check => checkLabel(check, 'name', check.name);
         const metricLabel = (check, name, value) => checkLabel(check, 'metric_' + name, value);
@@ -31,6 +31,7 @@ window.RmonClientChecks = (() => {
         // Changing language must not rewrite a stored definition on save.
         const storedLabel = input => input.value === input.dataset.displayLabel ? input.dataset.originalLabel : input.value.trim();
         const contract = window.RmonClientContract;
+        const presets = window.RmonClientPresets;
         $('endpoint').value = new URL('/api/v1/client/events', location.origin).href;
         const canEdit = root.dataset.canEdit === 'true';
         const api = root.dataset.api;
@@ -41,7 +42,7 @@ window.RmonClientChecks = (() => {
             definitions: [], definitionCheck: null, fields: {}, metrics: {}, tab: 'overview', controller: null,
             pages: {}, chart: null, editing: null, issued: null};
         function resetPages() {
-            for (const name of ['overview', 'keys', 'events']) state.pages[name] = {cursor: null, previous: [], next: null};
+            for (const name of ['overview', 'keys', 'events', 'alerts']) state.pages[name] = {cursor: null, previous: [], next: null};
         }
         resetPages();
         // This screen uses native, labelled controls, including dynamically added fields.
@@ -182,7 +183,7 @@ window.RmonClientChecks = (() => {
             if (!preserveCheck) state.check = null;
             resetPages(); $('filters').replaceChildren(); state.filtersDirty = false;
             state.refreshedAt = null; refreshStatus();
-            for (const host of ['overview-cards', 'overview-rows', 'event-rows', 'key-list', 'stats', 'series-rows', 'group-rows']) $(host).replaceChildren();
+            for (const host of ['overview-cards', 'overview-rows', 'event-rows', 'key-list', 'stats', 'series-rows', 'group-rows', 'alert-rules', 'incidents']) $(host).replaceChildren();
             $('report-data').hidden = true;
             $('empty').hidden = Boolean(state.project); $('project-area').hidden = !state.project;
             populateProjects();
@@ -220,7 +221,7 @@ window.RmonClientChecks = (() => {
             const values = [['', t('choose_check')], ...[...state.checks.values()].map(row => [row.id, checkName(row) + ' · ' + row.code])];
             all('.cc-check-select').forEach(select => options(select, values, state.check || ''));
             all('.cc-more-checks').forEach(node => { node.hidden = !state.checksNext; });
-            if (canEdit) $('edit-definition').disabled = !state.check;
+            if (canEdit) { $('edit-definition').disabled = !state.check; $('edit-metadata').disabled = !state.check; }
         }
         async function ensureChecks(signal) {
             if (state.checksLoaded) return;
@@ -253,7 +254,7 @@ window.RmonClientChecks = (() => {
         function pageQuery(name, extra = {}) {
             const cursor = state.pages[name].cursor;
             const values = {...extra};
-            if (cursor) values[name === 'events' ? 'before_id' : 'after_id'] = cursor;
+            if (cursor) values[['events', 'alerts'].includes(name) ? 'before_id' : 'after_id'] = cursor;
             return new URLSearchParams(values).toString();
         }
         function pageButtons(name, next) {
@@ -436,13 +437,36 @@ window.RmonClientChecks = (() => {
             const last = state.definitions.at(-1);
             const check = state.checks.get(state.check);
             const endpoint = $('endpoint').value.trim(), key = $('sending-key').value.trim(), environment = $('example-env').value.trim();
+            const identity = state.project?.id + ':' + state.check + ':' + last?.version;
+            if ($('collector').dataset.check !== identity) {
+                const compatible = last ? presets.list.filter(item => presets.compatible(item.id, last.definition)) : [];
+                options($('collector'), [['', t('custom_collector')], ...compatible.map(item => [item.id, t('preset_' + item.id + '_name')])], compatible[0]?.id || '');
+                $('collector').dataset.check = identity;
+                $('target').value = '';
+                if (compatible.length) { $('example-format').value = 'browser'; $('example-platform').value = 'browser'; }
+            }
+            const preset = presets.list.find(item => item.id === $('collector').value);
+            for (const option of $('example-format').options) option.disabled = Boolean(preset && !['json', 'curl', ...preset.formats].includes(option.value));
+            if ($('example-format').selectedOptions[0].disabled) $('example-format').value = 'browser';
+            const format = $('example-format').value, automatic = preset && !['json', 'curl'].includes(format);
             const platform = $('example-platform').value.trim();
-            const ready = last && check && contract.endpoint(endpoint) && environment && platform;
+            const needsTarget = automatic && preset.id === 'http_reachability';
+            const target = $('target').value.trim();
+            $('target-field').hidden = $('target-hint').hidden = !needsTarget;
+            const validTarget = !needsTarget || (target ? contract.endpoint(target) : format === 'browser');
+            const ready = last && check && contract.endpoint(endpoint) && environment && platform && validTarget;
             const validKey = /^rmon_pub_[A-Za-z0-9_-]{43}$/.test(key);
-            $('copy-example').disabled = !ready || !validKey;
-            $('example-state').textContent = !ready ? t('sample_setup') : !validKey ? t('sample_key_required') : '';
-            $('example').textContent = ready ? contract.snippet($('example-format').value, endpoint, validKey ? key : 'YOUR_SENDING_KEY',
-                contract.example(last.definition, check.code, last.version, environment, platform)) : '';
+            const keyMatches = !state.issued || state.issued.project_key !== key ||
+                state.issued.checks.includes(check?.code) && state.issued.environments.includes(environment) &&
+                (format === 'browser' ? state.issued.origins.length > 0 : format === 'json' || state.issued.allow_no_origin);
+            $('copy-example').disabled = !ready || !validKey || !keyMatches;
+            $('example-state').textContent = !validTarget ? t('target_required') : !ready ? t('sample_setup') :
+                !validKey ? t('sample_key_required') : !keyMatches ? t('sample_key_scope') : '';
+            $('example-hint').textContent = automatic ? t('install_' + format) + ' ' +
+                (preset.id === 'operation' ? t('operation_' + format) : t('preset_' + preset.id + '_description')) : t('preview_hint');
+            $('example').textContent = !ready ? '' : automatic ? presets.snippet(preset.id, format, endpoint, validKey ? key : 'YOUR_SENDING_KEY',
+                presets.event(check.code, last.version, environment, platform), target) : contract.snippet(format, endpoint, validKey ? key : 'YOUR_SENDING_KEY',
+                contract.example(last.definition, check.code, last.version, environment, platform));
         }
         async function keys(signal) {
             const data = await request(projectPath('/keys?' + pageQuery('keys', {limit: 20})), {signal});
@@ -456,6 +480,114 @@ window.RmonClientChecks = (() => {
                 return card;
             }));
             $('keys-state').textContent = data.items.length ? '' : t('no_keys'); pageButtons('keys', data.next_after_id);
+        }
+        async function alerts(signal) {
+            const project = state.project.id;
+            const [rules, history] = await Promise.all([
+                request('/' + project + '/alerts', {signal}),
+                request('/' + project + '/incidents?' + pageQuery('alerts', {}), {signal})
+            ]);
+            if (state.project?.id !== project || signal.aborted) return;
+            $('alerts-state').textContent = rules.items.length ? '' : t('alert_empty');
+            $('alert-rules').replaceChildren(...rules.items.map(rule => {
+                const card = el('article', null, 'host-card cc-card cc-key-card'), head = el('div', null, 'cc-section-head');
+                head.append(el('strong', rule.name), el('span', t(!rule.enabled || !state.project.enabled ? 'paused' : 'alert_' + rule.evaluation), 'cc-badge'));
+                if (canEdit) {
+                    head.append(button(t('edit_alert'), () => action(() => openAlert(rule))));
+                    const toggle = button(t(rule.enabled ? 'alert_pause' : 'alert_resume'), () => action(async () => {
+                        toggle.disabled = true;
+                        try {
+                            await request('/' + project + '/alerts/' + rule.id, {method: 'PUT', body: {
+                                check_id: rule.check_id, name: rule.name, config: rule.config,
+                                enabled: !rule.enabled, revision: rule.revision
+                            }});
+                            refreshView();
+                        } finally { toggle.disabled = false; }
+                    }));
+                    head.append(toggle);
+                }
+                const config = rule.config, comparison = {gt: '>', gte: '≥', lt: '<', lte: '≤'}[config.operator];
+                const value = config.statistic === 'error_rate' ? t('error_rate') + ' (%)' : config.statistic + '(' + config.metric + ')';
+                card.dataset.state = rule.active_incident_id ? 'failed' : rule.evaluation === 'ok' ? 'ready' : 'unknown';
+                card.append(head, el('p', value + ' ' + comparison + ' ' + number(config.threshold) + ' · ' + config.environment));
+                card.append(el('p', t('alert_window') + ': ' + number(config.window_minutes) + ' · ' + t('alert_samples') + ': ' + number(config.min_samples), 'cc-muted'));
+                card.append(el('p', t('value') + ': ' + number(rule.last_value) + ' · ' + t('observations') + ': ' + number(rule.sample_count) + ' · ' + date(rule.evaluated_us || null), 'cc-muted'));
+                return card;
+            }));
+            $('incidents').replaceChildren(...history.items.map(incident => {
+                const card = el('article', null, 'host-card cc-card cc-key-card'), head = el('div', null, 'cc-section-head');
+                head.append(el('strong', incident.snapshot.name), el('span', t(incident.closed_us ? 'alert_resolved' : 'alert_open'), 'cc-badge'));
+                if (canEdit && incident.deliveries.some(item => item.status === 'failed')) {
+                    const retry = button(t('alert_retry'), () => action(async () => {
+                        retry.disabled = true;
+                        try { await request('/' + project + '/incidents/' + incident.id + '/retry', {method: 'POST'}); refreshView(); }
+                        finally { retry.disabled = false; }
+                    })); head.append(retry);
+                }
+                card.dataset.state = incident.closed_us ? 'ready' : 'failed';
+                card.append(head, el('p', incident.snapshot.check_name + ' · ' + incident.snapshot.config.environment),
+                    el('p', date(incident.opened_us) + (incident.closed_us ? ' → ' + date(incident.closed_us) : ''), 'cc-muted'));
+                for (const delivery of incident.deliveries) card.append(el('p',
+                    delivery.channel + ' · ' + t(delivery.level === 'info' ? 'alert_resolved' : 'alert_trigger') + ': ' + t('alert_' + delivery.status), 'cc-muted'));
+                return card;
+            }));
+            if (!history.items.length) $('incidents').append(el('p', t('incidents_empty'), 'cc-muted'));
+            pageButtons('alerts', history.next_before_id);
+        }
+        let editingAlert = null;
+        async function openAlert(rule) {
+            const project = state.project.id;
+            if (rule) chooseCheck(rule.check_id);
+            if (!await ensureDefinitions()) throw appError('choose_check');
+            const check = state.check;
+            const channels = await request('/' + project + '/alert-channels');
+            if (state.project?.id !== project || state.check !== check) return;
+            const form = $('alert-form'); form.reset();
+            editingAlert = {project, check, rule};
+            $('alert-title').textContent = t(rule ? 'edit_alert' : 'new_alert');
+            $('alert-check-name').textContent = state.checks.has(check) ? checkName(state.checks.get(check)) : String(check);
+            options(form.elements.metric, Object.entries(state.metrics).map(([name, field]) => [name, metricLabel(state.checks.get(check), name, field.label) + ' (' + field.unit + ')']));
+            if (!form.elements.metric.options.length) form.elements.metric.append(option('', t('none')));
+            const config = rule?.config || {};
+            for (const name of ['environment', 'metric', 'statistic', 'outcome', 'operator', 'threshold', 'window_minutes', 'min_samples', 'breach_windows', 'recovery_windows', 'delay_minutes']) {
+                if (config[name] !== undefined) form.elements[name].value = config[name];
+            }
+            form.elements.name.value = rule?.name || '';
+            form.elements.enabled.checked = rule?.enabled ?? true;
+            const hasOutcome = state.definitions.at(-1).definition.has_outcome;
+            form.elements.statistic.querySelector('[value="error_rate"]').disabled = !hasOutcome;
+            if (!Object.keys(state.metrics).length) form.elements.statistic.value = 'error_rate';
+            const updateOutcome = () => {
+                const rate = form.elements.statistic.value === 'error_rate';
+                form.elements.metric.disabled = rate;
+                form.elements.outcome.disabled = rate || !hasOutcome;
+                if (rate || !hasOutcome) form.elements.outcome.value = 'all';
+                form.elements.threshold.min = rate ? '0' : '';
+                form.elements.threshold.max = rate ? '100' : '';
+            };
+            form.elements.statistic.onchange = updateOutcome; updateOutcome();
+            $('alert-filters').replaceChildren();
+            for (const [name, field] of Object.entries(state.fields)) {
+                if (name === 'environment') continue;
+                const selected = Object.hasOwn(config.filters || {}, name);
+                const mode = labelledSelect(field.label, [['any', t('all')], ['equals', t('value')], ['missing', t('missing')]],
+                    selected ? config.filters[name] === null ? 'missing' : 'equals' : 'any');
+                const input = field.type === 'boolean'
+                    ? labelledSelect(t('value'), [['true', t('true')], ['false', t('false')]], String(config.filters?.[name] ?? true))
+                    : labelledInput(t('value'), config.filters?.[name] || '', {maxLength: name === '_page_url' ? 2048 : 128});
+                const container = el('div'); container.dataset.name = name; container.dataset.type = field.type;
+                mode.input.dataset.mode = 'true'; input.input.dataset.value = 'true';
+                const toggle = () => { input.label.hidden = mode.input.value !== 'equals'; };
+                mode.input.addEventListener('change', toggle); toggle(); container.append(mode.label, input.label);
+                $('alert-filters').append(container);
+            }
+            $('alert-channels').replaceChildren(...channels.items.map(channel => {
+                const selected = config.channels?.some(item => item.kind === channel.kind && item.id === channel.id);
+                const field = labelledCheck(channel.kind + ' · ' + channel.name, Boolean(selected));
+                field.input.dataset.kind = channel.kind; field.input.value = channel.id; return field.label;
+            }));
+            if (!channels.items.length) $('alert-channels').append(el('p', t('alert_no_channels')));
+            openDialog('alert');
         }
         async function connect(signal) {
             await ensureDefinitions(signal); updateExample(); await keys(signal);
@@ -474,11 +606,11 @@ window.RmonClientChecks = (() => {
             const tab = state.tab;
             return run(tab, async signal => {
                 await ensureChecks(signal);
-                await ({overview, report, connect, events})[tab](signal);
+                await ({overview, report, connect, events, alerts})[tab](signal);
             }, {background});
         }
         function selectTab(tab) {
-            if (!['overview', 'report', 'connect', 'events'].includes(tab)) tab = 'overview';
+            if (!['overview', 'report', 'connect', 'events', 'alerts'].includes(tab)) tab = 'overview';
             state.tab = tab;
             state.refreshedAt = null;
             all('[data-tab]').forEach(node => { const active = node.dataset.tab === tab; node.setAttribute('aria-selected', String(active)); node.tabIndex = active ? 0 : -1; $('panel-' + node.dataset.tab).hidden = !active; });
@@ -570,11 +702,14 @@ window.RmonClientChecks = (() => {
             const dialog = $(id + '-dialog'); dialog.querySelector('.cc-form-error').hidden = true; dialog.showModal();
             refreshStatus();
         }
-        function fillEditor(check, version, definition) {
+        function fillEditor(check, version, definition, preset = '') {
             const form = $('definition-form'); form.reset();
             state.editing = check ? {id: check.id, version, check} : null;
             for (const name of ['name', 'code', 'description']) { form.elements[name].value = checkLabel(check, name, check?.[name] || ''); form.elements[name].disabled = Boolean(check); }
             $('definition-title').textContent = t(check ? 'edit_definition' : 'new_check'); $('version-hint').hidden = !check;
+            $('template-field').hidden = Boolean(check); $('template').value = preset;
+            $('definition-fields').open = !preset;
+            $('template-hint').textContent = t(preset ? 'preset_' + preset + '_description' : 'template_hint');
             $('has-outcome').checked = definition.has_outcome; $('has-outcome').disabled = Boolean(check);
             $('has-duration').checked = Boolean(definition.duration);
             const durationLabel = definition.duration?.label || t('duration');
@@ -584,7 +719,8 @@ window.RmonClientChecks = (() => {
             $('metrics').replaceChildren(); $('context').replaceChildren();
             for (const [name, metric] of Object.entries(definition.metrics)) addMetric(name, metric);
             for (const [name, context] of Object.entries(definition.context)) addContext(name, context);
-            editorChanged(); $('primary-metric').value = definition.primary_metric || ''; editorChanged(); openDialog('definition');
+            editorChanged(); $('primary-metric').value = definition.primary_metric || ''; editorChanged();
+            if (!$('definition-dialog').open) openDialog('definition');
         }
         function keyChoices(preserve) {
             const selected = preserve ? new Set([...$('key-checks').querySelectorAll('input:checked')].map(input => input.value)) : new Set([state.checks.get(state.check)?.code]);
@@ -617,12 +753,58 @@ window.RmonClientChecks = (() => {
             });
         }
         if (canEdit) {
+            let metadataCheck;
+            $('edit-metadata').addEventListener('click', () => {
+                const check = state.checks.get(state.check);
+                metadataCheck = {...check, project: state.project.id};
+                displayLabel($('metadata-form').elements.name, check.name, checkName(check));
+                displayLabel($('metadata-form').elements.description, check.description || '', checkLabel(check, 'description', check.description || ''));
+                openDialog('metadata');
+            });
+            formAction('metadata', async form => {
+                const check = await request('/' + metadataCheck.project + '/checks/' + metadataCheck.id, {method: 'PATCH', body: {
+                    name: storedLabel(form.elements.name), description: storedLabel(form.elements.description),
+                    previous_name: metadataCheck.name, previous_description: metadataCheck.description || ''
+                }});
+                if (state.project?.id !== metadataCheck.project) return;
+                state.checks.set(check.id, check); populateChecks(); refreshView();
+            });
+            $('new-alert').addEventListener('click', () => action(() => openAlert()));
+            formAction('alert', async form => {
+                if (state.project?.id !== editingAlert.project) throw appError('request_error');
+                const config = {};
+                for (const name of ['environment', 'metric', 'statistic', 'outcome', 'operator']) config[name] = form.elements[name].value;
+                if (config.statistic === 'error_rate') config.metric = 'error_rate';
+                for (const name of ['threshold', 'window_minutes', 'min_samples', 'breach_windows', 'recovery_windows', 'delay_minutes']) config[name] = Number(form.elements[name].value);
+                config.filters = {};
+                for (const node of $('alert-filters').children) {
+                    const mode = node.querySelector('[data-mode]').value, value = node.querySelector('[data-value]').value;
+                    if (mode === 'any') continue;
+                    if (mode === 'equals' && !value) throw appError('invalid_filters');
+                    config.filters[node.dataset.name] = mode === 'missing' ? null : node.dataset.type === 'boolean' ? value === 'true' : value;
+                }
+                config.channels = [...$('alert-channels').querySelectorAll('input:checked')].map(node => ({kind: node.dataset.kind, id: Number(node.value)}));
+                if (!config.channels.length) throw appError('alert_select_channels');
+                const rule = editingAlert.rule;
+                const body = {check_id: editingAlert.check, name: form.elements.name.value.trim(), enabled: form.elements.enabled.checked, config};
+                if (rule) body.revision = rule.revision;
+                await request('/' + editingAlert.project + '/alerts' + (rule ? '/' + rule.id : ''), {method: rule ? 'PUT' : 'POST', body});
+                refreshView();
+            });
             $('new-project').addEventListener('click', () => { $('project-form').reset(); openDialog('project'); });
             formAction('project', async form => {
                 const value = await request('', {method: 'POST', body: {name: form.elements.name.value.trim(), description: form.elements.description.value.trim()}});
                 state.projects.set(value.id, value); activateProject(value.id);
             });
-            $('new-check').addEventListener('click', () => fillEditor(null, 0, {has_outcome: true, duration: {label: t('duration'), unit: 'ms', type: 'number', minimum: 0}, metrics: {}, context: {}, primary_metric: 'duration_ms'}));
+            function newCheck(preset = '') {
+                const value = preset ? presets.create(preset, t) : {definition: {has_outcome: true, duration: {label: t('duration'), unit: 'ms', type: 'number', minimum: 0}, metrics: {}, context: {}, primary_metric: 'duration_ms'}};
+                fillEditor(null, 0, value.definition, preset);
+                for (const name of ['name', 'code', 'description']) $('definition-form').elements[name].value = value[name] || '';
+                editorChanged();
+            }
+            options($('template'), [['', t('custom_template')], ...presets.list.map(item => [item.id, t('preset_' + item.id + '_name')])]);
+            $('new-check').addEventListener('click', () => newCheck());
+            $('template').addEventListener('change', () => newCheck($('template').value));
             $('edit-definition').addEventListener('click', () => action(async () => {
                 // Fetch again when opening an editor; the save also checks this version.
                 const project = state.project.id, check = state.check;
@@ -645,15 +827,20 @@ window.RmonClientChecks = (() => {
             });
             $('new-key').addEventListener('click', () => {
                 if (!state.checks.size) { message(appError('no_checks')); return; }
-                $('key-form').reset(); keyChoices(false); openDialog('key');
+                const form = $('key-form'); form.reset();
+                form.elements.name.value = state.checks.get(state.check)?.name || '';
+                form.elements.environments.value = $('example-env').value.trim() || 'production';
+                form.elements.allow_no_origin.checked = $('example-format').value !== 'browser';
+                keyChoices(false); openDialog('key');
             });
             formAction('key', async form => {
                 const checks = [...$('key-checks').querySelectorAll('input:checked')].map(input => input.value);
                 if (!checks.length || checks.length > 100) throw appError('validation_error');
+                if ($('example-format').value === 'browser' && !form.elements.origins.value.trim()) throw appError('browser_origin_required');
                 const result = await request(projectPath('/keys'), {method: 'POST', body: {name: form.elements.name.value.trim(), checks,
                     environments: form.elements.environments.value.split(',').map(value => value.trim()).filter(Boolean),
                     origins: form.elements.origins.value.split('\n').map(value => value.trim()).filter(Boolean), allow_no_origin: form.elements.allow_no_origin.checked}});
-                state.issued = {id: result.id}; $('sending-key').value = result.project_key;
+                state.issued = result; $('sending-key').value = result.project_key;
                 $('example-env').value = result.environments[0]; $('key-once').hidden = false;
                 const match = [...state.checks.values()].find(check => result.checks.includes(check.code));
                 chooseCheck(match.id); state.pages.keys = {cursor: null, previous: [], next: null}; refreshView();
@@ -697,11 +884,17 @@ window.RmonClientChecks = (() => {
         for (const name of ['report-group', 'report-outcome']) $(name).addEventListener('change', refreshView);
         $('add-filter').addEventListener('click', addFilter);
         for (const event of ['input', 'change']) $('filters').addEventListener(event, () => { state.filtersDirty = true; refreshStatus(); });
-        for (const name of ['overview', 'keys', 'events']) {
+        for (const name of ['overview', 'keys', 'events', 'alerts']) {
             $(name + '-next').addEventListener('click', () => { const page = state.pages[name]; if (!page.next) return; page.previous.push(page.cursor); page.cursor = page.next; refreshView(); });
             $(name + '-prev').addEventListener('click', () => { const page = state.pages[name]; if (!page.previous.length) return; page.cursor = page.previous.pop(); refreshView(); });
         }
-        for (const id of ['endpoint', 'sending-key', 'example-env', 'example-platform', 'example-format']) $(id).addEventListener('input', updateExample);
+        for (const id of ['endpoint', 'sending-key', 'example-env', 'example-platform', 'example-format', 'target']) $(id).addEventListener('input', updateExample);
+        $('collector').addEventListener('change', updateExample);
+        $('example-format').addEventListener('change', () => {
+            const platform = {browser: 'browser', dotnet: 'windows', android: 'android'}[$('example-format').value];
+            if (platform && ['browser', 'windows', 'android'].includes($('example-platform').value)) $('example-platform').value = platform;
+            updateExample();
+        });
         $('copy-example').addEventListener('click', () => action(async () => {
             try { await navigator.clipboard.writeText($('example').textContent); $('example-state').textContent = t('copied'); }
             catch (_) { $('example-state').textContent = t('copy_failed'); const selection = getSelection(); const range = document.createRange(); range.selectNodeContents($('example')); selection.removeAllRanges(); selection.addRange(range); $('example').focus(); }
@@ -722,7 +915,7 @@ window.RmonClientChecks = (() => {
         function autoRefresh() {
             refreshStatus();
             if (!$('auto-refresh').checked || document.visibilityState !== 'visible' || !state.project ||
-                !['overview', 'report', 'events'].includes(state.tab) || root.querySelector('[aria-busy="true"], dialog[open]') ||
+                !['overview', 'report', 'events', 'alerts'].includes(state.tab) || root.querySelector('[aria-busy="true"], dialog[open]') ||
                 state.pages[state.tab]?.cursor || state.tab === 'report' && state.filtersDirty) return;
             // Focus can stay on a selector after a choice. Only unfinished edits pause refresh.
             refreshView({background: true});
@@ -757,7 +950,7 @@ window.RmonClientChecks = (() => {
             const data = await request('?limit=100', {signal: controller.signal}); data.items.forEach(project => state.projects.set(project.id, project)); state.projectsNext = data.next_after_id;
             let id = validId(params.get('project')) ? Number(params.get('project')) : data.items[0]?.id;
             if (id && !state.projects.has(id)) { const project = await request('/' + id, {signal: controller.signal}); state.projects.set(project.id, project); }
-            state.tab = ['report', 'connect', 'events'].includes(params.get('view')) ? params.get('view') : 'overview';
+            state.tab = ['report', 'connect', 'events', 'alerts'].includes(params.get('view')) ? params.get('view') : 'overview';
             activateProject(id, true);
             all('[data-tab]').forEach(node => { const active = node.dataset.tab === state.tab; node.setAttribute('aria-selected', String(active)); node.tabIndex = active ? 0 : -1; $('panel-' + node.dataset.tab).hidden = !active; });
             } catch (error) {

@@ -21,7 +21,7 @@
         <label>{{ d.sort }}<select id="rd-sort"><option value="group">{{ d.sort_group }}</option><option value="status">{{ d.sort_status }}</option><option value="name">{{ d.sort_name }}</option></select></label>
         <div class="rd-refresh"><label class="rd-toggle"><input type="checkbox" id="rd-auto" checked>{{ d.auto }}</label><button type="button" id="rd-refresh">{{ d.refresh }}</button></div>
     </div>
-    <div class="rd-filter-bar"><div class="rd-filters" aria-label="{{ d.filter_status }}">{% for state in ('all', 'warning', 'disabled') %}<button type="button" data-status="{{ state }}" aria-pressed="{{ 'true' if state == 'all' else 'false' }}">{{ d[state] }} <span data-count="{{ state }}">—</span></button>{% endfor %}<button type="button" id="rd-clear" hidden>{{ d.clear }}</button></div><span class="rd-muted" id="rd-updated" role="status">{{ d.loading }}</span></div>
+    <div class="rd-filter-bar"><div class="rd-filters" aria-label="{{ d.filter_status }}">{% for state in ('all', 'warning', 'disabled') %}<button type="button" data-status="{{ state }}" aria-pressed="{{ 'true' if state == 'all' else 'false' }}">{{ d[state] }} <span data-count="{{ state }}">—</span></button>{% endfor %}<button type="button" id="rd-clear" hidden>{{ d['clear'] }}</button></div><span class="rd-muted" id="rd-updated" role="status">{{ d.loading }}</span></div>
     <p id="rd-error" class="rd-notice" role="alert" hidden></p>
     <div id="dashboards" aria-busy="true"></div>
     <div id="rd-empty" class="rd-empty" hidden><h3>{{ d.empty }}</h3><p>{{ d.empty_description }}</p></div>

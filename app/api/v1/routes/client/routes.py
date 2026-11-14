@@ -7,7 +7,7 @@ from app.middleware import get_user_params
 from app.modules.client_telemetry import service
 from app.modules.client_telemetry.http import read_body, register_errors
 from app.modules.client_telemetry.models import ClientCheck, ClientDefinition, ClientKey, ClientObservation, ClientProject
-from app.modules.client_telemetry.schemas import CheckInput, Definition, KeyInput, ProjectInput, ProjectState
+from app.modules.client_telemetry.schemas import CheckInput, CheckMetadata, Definition, KeyInput, ProjectInput, ProjectState
 from app.modules.db.db_model import Groups, UserGroups
 
 register_errors(bp)
@@ -148,6 +148,13 @@ def definitions(project_id, check_id):
                           .order_by(ClientDefinition.version)])
 
 
+@bp.patch('/projects/<int:project_id>/checks/<int:check_id>')
+def check_metadata(project_id, check_id):
+    project(project_id)
+    value = service.update_check_metadata(project_id, check_id, read_body(CheckMetadata), g.user_params['user_id'])
+    return jsonify(check_json(value))
+
+
 @bp.route('/projects/<int:project_id>/keys', methods=['GET', 'POST'])
 def keys(project_id):
     project(project_id)
@@ -208,3 +215,64 @@ def project_overview(project_id):
         items = [{**check_json(check), 'report': reports.build(check, request.args, include_series=False, budget=budget)}
                  for check in checks[:limit]]
     return jsonify(items=items, next_after_id=checks[limit - 1].id if len(checks) > limit else None)
+
+
+@bp.get('/projects/<int:project_id>/alert-channels')
+def alert_channels(project_id):
+    from app.modules.db.channel import models
+    value = project(project_id)
+    return jsonify(items=[{'kind': kind, 'id': row.id, 'name': row.channel_name}
+                          for kind, model in models.items()
+                          for row in model.select(model.id, model.channel_name).where(model.group_id == value.group_id)])
+
+
+@bp.route('/projects/<int:project_id>/alerts', methods=['GET', 'POST'])
+def alerts(project_id):
+    from app.modules.client_telemetry import alerts as rules
+    from app.modules.client_telemetry.models import ClientAlertRule
+    value = project(project_id)
+    if request.method == 'POST':
+        rule = rules.save_rule(value, read_body(rules.RuleInput), g.user_params['user_id'])
+        return jsonify(rules.rule_json(rule)), 201
+    values = ClientAlertRule.select().join(ClientCheck).where(ClientCheck.project == project_id).order_by(ClientAlertRule.id)
+    return jsonify(items=[rules.rule_json(rule) for rule in values.limit(100)])
+
+
+@bp.put('/projects/<int:project_id>/alerts/<int:rule_id>')
+def edit_alert(project_id, rule_id):
+    from app.modules.client_telemetry import alerts as rules
+    rule = rules.save_rule(project(project_id), read_body(rules.RuleInput), g.user_params['user_id'], rule_id)
+    return jsonify(rules.rule_json(rule))
+
+
+@bp.get('/projects/<int:project_id>/incidents')
+def incidents(project_id):
+    from app.modules.client_telemetry.models import ClientAlertRule, ClientIncident, ClientNotification
+    project(project_id)
+    before = number_argument('before_id', 9223372036854775807, 1, 9223372036854775807)
+    values = list(ClientIncident.select().join(ClientAlertRule).join(ClientCheck).where(
+        (ClientCheck.project == project_id) & (ClientIncident.id < before)).order_by(ClientIncident.id.desc()).limit(51))
+    items = []
+    for incident in values[:50]:
+        deliveries = ClientNotification.select().where(ClientNotification.incident == incident.id)
+        items.append(dict(id=incident.id, rule_id=incident.rule_id, opened_us=incident.opened_us,
+                          closed_us=incident.closed_us, snapshot=incident.snapshot,
+                          deliveries=[{key: getattr(row, key) for key in (
+                              'channel', 'channel_id', 'level', 'status', 'attempts', 'delivered_us', 'last_error')} for row in deliveries]))
+    return jsonify(items=items, next_before_id=values[49].id if len(values) > 50 else None)
+
+
+@bp.post('/projects/<int:project_id>/incidents/<int:incident_id>/retry')
+def retry_incident(project_id, incident_id):
+    from app.modules.client_telemetry.models import ClientAlertRule, ClientIncident, ClientNotification
+    from app.modules.subscription.access import ALERTING_CHANNELS, require_feature
+    project(project_id)
+    require_feature(ALERTING_CHANNELS)
+    incident = ClientIncident.select().join(ClientAlertRule).join(ClientCheck).where(
+        (ClientIncident.id == incident_id) & (ClientCheck.project == project_id)).first()
+    if incident is None:
+        raise service.TelemetryError(404, 'incident_not_found', 'Incident was not found')
+    ClientNotification.update(status='pending', attempts=0, available_us=service.database_us(), last_error=None).where(
+        (ClientNotification.incident == incident.id) & (ClientNotification.status == 'failed')).execute()
+    service.audit(g.user_params['user_id'], f'Retried client incident {incident.id} notifications')
+    return '', 204

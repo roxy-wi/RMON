@@ -96,6 +96,19 @@ def test_definition_save_detects_another_edit_without_creating_a_version(client,
     assert client.post(url, json=definition(), headers=headers).status_code == 201
 
 
+def test_metadata_edit_preserves_code_and_definitions_and_rejects_stale_edit(client, setup):
+    url = setup['base'] + f'/checks/{setup["check"]}'
+    body = {'name': 'Product catalog', 'description': 'Measured in the application',
+            'previous_name': 'Catalog', 'previous_description': ''}
+    response = client.patch(url, json=body, headers=setup['headers'])
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()['code'] == 'catalog.load'
+    assert response.get_json()['name'] == 'Product catalog'
+    assert response.get_json()['current_version'] == 1
+    assert ClientDefinition.select().where(ClientDefinition.check == setup['check']).count() == 1
+    assert client.patch(url, json=body, headers=setup['headers']).status_code == 409
+
+
 
 @pytest.mark.parametrize('value', ['*', '"abc"', '0', '101', '1,2', '"1', '1"', '""1""'])
 def test_definition_save_rejects_invalid_precondition(client, setup, value):

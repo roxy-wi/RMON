@@ -14,6 +14,8 @@ def test_cards_dashboard_is_localized_and_has_unique_controls(app, client, auth_
     text = response.get_data(as_text=True)
     catalog = app.jinja_env.get_template(f'languages/dashboard_{locale}.html').module.dashboard
     assert catalog['heading'] in text and catalog['auto'] in text
+    assert f'>{catalog["clear"]}</button>' in text
+    assert 'built-in method' not in text
     assert 'data-endpoint="/rmon/dashboard/data"' in text
     assert 'window.onload' not in text
     assert not [key for key, count in Counter(Document(text).ids).items() if count > 1]

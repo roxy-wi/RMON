@@ -107,6 +107,19 @@ def add_definition(project_id, check_id, definition, actor, *, expected_version=
     return version
 
 
+def update_check_metadata(project_id, check_id, body, actor):
+    with conn.atomic():
+        lock_project(project_id)
+        check = ClientCheck.get_or_none((ClientCheck.id == check_id) & (ClientCheck.project == project_id))
+        if check is None:
+            raise TelemetryError(404, 'check_not_found', 'Check was not found')
+        if (check.name, check.description) != (body.previous_name, body.previous_description):
+            raise TelemetryError(409, 'check_changed', 'The check changed; reload it before saving')
+        ClientCheck.update(name=body.name, description=body.description).where(ClientCheck.id == check.id).execute()
+        audit(actor, f'Updated client check {check.id} in project {project_id}')
+    return ClientCheck.get_by_id(check.id)
+
+
 def issue_key(project_id, body, actor):
     token = 'rmon_pub_' + secrets.token_urlsafe(32)
     with conn.atomic():

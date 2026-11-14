@@ -25,7 +25,7 @@
             {% if can_edit %}<button type="button" id="cc-toggle-collection"></button>{% endif %}
         </div>
         <div class="cc-tabs" role="tablist" aria-label="{{ c.title }}">
-            {% for name, label in [('overview',c.overview),('report',c.report),('connect',c.connect),('events',c.events)] %}
+            {% for name, label in [('overview',c.overview),('report',c.report),('alerts',c.alerts),('connect',c.connect),('events',c.events)] %}
             <button type="button" role="tab" id="cc-tab-{{ name }}" aria-controls="cc-panel-{{ name }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ '0' if loop.first else '-1' }}" data-tab="{{ name }}">{{ label }}</button>
             {% endfor %}
         </div>
@@ -46,7 +46,7 @@
                 <div class="cc-toolbar cc-check-toolbar">
                     <label class="cc-grow">{{ c.check }}<select id="cc-report-check" class="cc-check-select"></select></label>
                     <button type="button" class="cc-more-checks" hidden>{{ c.more_checks }}</button>
-                    {% if can_edit %}<button type="button" id="cc-edit-definition" disabled>{{ c.edit_definition }}</button>{% endif %}
+                    {% if can_edit %}<button type="button" id="cc-edit-metadata" disabled>{{ c.edit_metadata }}</button><button type="button" id="cc-edit-definition" disabled>{{ c.edit_definition }}</button>{% endif %}
                 </div>
                 <div class="cc-toolbar cc-report-toolbar">
                     <label>{{ c.metric }}<select id="cc-report-metric"></select></label>
@@ -85,12 +85,24 @@
                 <p class="cc-muted">{{ c.endpoint_hint }}</p>
                 <label>{{ c.project_key }}<input id="cc-sending-key" type="text" maxlength="52" autocomplete="off" spellcheck="false" placeholder="rmon_pub_…"></label>
                 <p id="cc-key-once" role="status" class="cc-notice" hidden>{{ c.key_once }}</p><p class="cc-muted">{{ c.key_hint }}</p>
-                <div class="cc-toolbar"><label>{{ c.environment }}<input id="cc-example-env" value="production" maxlength="128"></label><label>{{ c.platform }}<input id="cc-example-platform" value="browser" maxlength="128"></label><label>{{ c.example_format }}<select id="cc-example-format"><option value="json">{{ c.json }}</option><option value="curl">curl</option><option value="browser">{{ c.browser }}</option></select></label><button type="button" id="cc-copy-example" disabled>{{ c['copy'] }}</button></div>
-                <p id="cc-example-state" role="status">{{ c.sample_setup }}</p><pre id="cc-example" tabindex="0"></pre><p class="cc-muted">{{ c.preview_hint }}</p><p class="cc-muted">{{ c.delivery_hint }}</p>
+                <label>{{ c.collector }}<select id="cc-collector"><option value="">{{ c.custom_collector }}</option></select></label>
+                <label id="cc-target-field" hidden>{{ c.target_url }}<input id="cc-target" type="url" maxlength="2048" placeholder="https://shop.example.com/health"></label>
+                <p id="cc-target-hint" class="cc-muted" hidden>{{ c.target_hint }}</p>
+                <div class="cc-toolbar"><label>{{ c.environment }}<input id="cc-example-env" value="production" maxlength="128"></label><label>{{ c.platform }}<input id="cc-example-platform" value="browser" maxlength="128"></label><label>{{ c.example_format }}<select id="cc-example-format"><option value="json">{{ c.json }}</option><option value="curl">curl</option><option value="browser">{{ c.browser }}</option><option value="dotnet">Windows / .NET</option><option value="android">Android / Java</option></select></label><button type="button" id="cc-copy-example" disabled>{{ c['copy'] }}</button></div>
+                <p id="cc-example-hint" class="cc-notice">{{ c.preview_hint }}</p><p id="cc-example-state" role="status">{{ c.sample_setup }}</p><pre id="cc-example" tabindex="0"></pre><p class="cc-muted">{{ c.delivery_hint }}</p>
             </div>
             <div class="cc-section-head"><h3>{{ c['keys'] }}</h3>{% if can_edit %}<button type="button" id="cc-new-key" class="cc-primary">+ {{ c.new_key }}</button>{% endif %}</div>
             <div id="cc-keys-state" role="status"></div><div id="cc-key-list" class="cc-fields"></div>
             <div class="cc-pagination"><button type="button" id="cc-keys-prev" disabled>{{ c.previous }}</button><button type="button" id="cc-keys-next" disabled>{{ c.next }}</button></div>
+        </section>
+        <section id="cc-panel-alerts" role="tabpanel" aria-labelledby="cc-tab-alerts" hidden>
+            <div class="cc-toolbar"><label class="cc-grow">{{ c.check }}<select id="cc-alert-check" class="cc-check-select"></select></label><button type="button" class="cc-more-checks" hidden>{{ c.more_checks }}</button>
+                {% if can_edit %}<button type="button" id="cc-new-alert" class="cc-primary">+ {{ c.new_alert }}</button>{% endif %}
+            </div>
+            <p class="cc-muted">{{ c.alert_hint }}</p>
+            <div id="cc-alerts-state" role="status"></div><div id="cc-alert-rules" class="cc-fields"></div>
+            <h3>{{ c.incidents }}</h3><div id="cc-incidents" class="cc-fields"></div>
+            <div class="cc-pagination"><button type="button" id="cc-alerts-prev" disabled>{{ c.previous }}</button><button type="button" id="cc-alerts-next" disabled>{{ c.next }}</button></div>
         </section>
         <section id="cc-panel-events" role="tabpanel" aria-labelledby="cc-tab-events" hidden>
             <h3>{{ c.events }}</h3><div id="cc-events-state" role="status"></div>
@@ -107,8 +119,10 @@
     </form></dialog>
     <dialog id="cc-definition-dialog" class="cc-wide-dialog" aria-labelledby="cc-definition-title"><form id="cc-definition-form">
         <h3 id="cc-definition-title">{{ c.new_check }}</h3><p id="cc-version-hint" class="cc-notice" hidden>{{ c.version_hint }}</p>
+        <div id="cc-template-field"><label>{{ c.check_template }}<select id="cc-template"><option value="">{{ c.custom_template }}</option></select></label><p id="cc-template-hint" class="cc-notice">{{ c.template_hint }}</p></div>
         <div class="cc-field-grid"><label>{{ c.name }}<input name="name" required maxlength="160"></label><label>{{ c.code }}<input name="code" required maxlength="64" pattern="[a-z][a-z0-9_.]{0,63}" spellcheck="false"></label></div>
         <p class="cc-muted">{{ c.code_hint }}</p><label>{{ c.description }}<textarea name="description" maxlength="1000" rows="2"></textarea></label>
+        <details id="cc-definition-fields" open><summary>{{ c.template_settings }}</summary>
         <label class="cc-check"><input type="checkbox" id="cc-has-outcome" checked>{{ c.has_outcome }}</label>
         <label class="cc-check"><input type="checkbox" id="cc-has-duration" checked>{{ c.include_duration }}</label>
         <div id="cc-duration-fields" class="cc-field-grid"><label>{{ c.label }}<input id="cc-duration-label" maxlength="160" value="{{ c.duration }}"></label><label>{{ c.minimum }}<input id="cc-duration-min" type="number" step="any" min="0" value="0"></label><label>{{ c.maximum }}<input id="cc-duration-max" type="number" step="any" min="0"></label><label class="cc-check"><input id="cc-duration-required" type="checkbox">{{ c.required }}</label></div>
@@ -116,7 +130,36 @@
         <label>{{ c.primary }}<select id="cc-primary-metric"></select></label>
         <div class="cc-section-head"><h4>{{ c.context }}</h4><button type="button" id="cc-add-context">+ {{ c.add_context }}</button></div><p class="cc-muted">{{ c.context_hint }}</p><div id="cc-context" class="cc-fields"></div>
         <details><summary>{{ c.preview }}</summary><p class="cc-muted">{{ c.preview_hint }}</p><pre id="cc-definition-preview" tabindex="0"></pre></details>
+        </details>
         <p class="cc-form-error" role="alert" hidden></p><div class="cc-dialog-actions"><button type="button" data-close>{{ c.cancel }}</button><button type="submit" class="cc-primary">{{ c.save }}</button></div>
+    </form></dialog>
+    <dialog id="cc-metadata-dialog" aria-labelledby="cc-metadata-title"><form id="cc-metadata-form">
+        <h3 id="cc-metadata-title">{{ c.edit_metadata }}</h3>
+        <label>{{ c.name }}<input name="name" required maxlength="160"></label>
+        <label>{{ c.description }}<textarea name="description" maxlength="1000" rows="3"></textarea></label>
+        <p class="cc-form-error" role="alert" hidden></p><div class="cc-dialog-actions"><button type="button" data-close>{{ c.cancel }}</button><button type="submit" class="cc-primary">{{ c.save }}</button></div>
+    </form></dialog>
+    <dialog id="cc-alert-dialog" class="cc-wide-dialog" aria-labelledby="cc-alert-title"><form id="cc-alert-form">
+        <h3 id="cc-alert-title">{{ c.new_alert }}</h3><p id="cc-alert-check-name" class="cc-muted"></p>
+        <div class="cc-field-grid">
+            <label>{{ c.name }}<input name="name" required maxlength="160"></label>
+            <label>{{ c.environment }}<input name="environment" required maxlength="128" value="production"></label>
+            <label>{{ c.metric }}<select name="metric"></select></label>
+            <label>{{ c.alert_statistic }}<select name="statistic"><option value="p95">≈ p95</option><option value="p99">≈ p99</option><option value="p50">≈ p50</option><option value="mean">{{ c.mean }}</option><option value="min">{{ c.minimum }}</option><option value="max">{{ c.maximum }}</option><option value="error_rate">{{ c.error_rate }} (%)</option></select></label>
+            <label>{{ c.outcome }}<select name="outcome"><option value="ok">{{ c.ok }}</option><option value="all">{{ c.all }}</option><option value="error">{{ c.error }}</option></select></label>
+            <label>{{ c.alert_condition }}<select name="operator"><option value="gt">&gt;</option><option value="gte">≥</option><option value="lt">&lt;</option><option value="lte">≤</option></select></label>
+            <label>{{ c.alert_threshold }}<input name="threshold" type="number" step="any" required></label>
+            <label>{{ c.alert_window }}<select name="window_minutes"><option value="1">1</option><option value="5" selected>5</option><option value="15">15</option><option value="60">60</option></select></label>
+            <label>{{ c.alert_samples }}<input name="min_samples" type="number" min="1" max="1000000" value="100" required></label>
+            <label>{{ c.alert_breach_windows }}<input name="breach_windows" type="number" min="1" max="12" value="2" required></label>
+            <label>{{ c.alert_recovery_windows }}<input name="recovery_windows" type="number" min="1" max="12" value="2" required></label>
+            <label>{{ c.alert_delay }}<input name="delay_minutes" type="number" min="1" max="60" value="2" required></label>
+        </div>
+        <label class="cc-check"><input name="enabled" type="checkbox" checked>{{ c.alert_enabled }}</label>
+        <details><summary>{{ c.filters }}</summary><div id="cc-alert-filters" class="cc-field-grid"></div></details>
+        <fieldset><legend>{{ c.alert_channels }}</legend><div id="cc-alert-channels" class="cc-fields"></div></fieldset>
+        <p class="cc-muted">{{ c.alert_hint }}</p><p class="cc-form-error" role="alert" hidden></p>
+        <div class="cc-dialog-actions"><button type="button" data-close>{{ c.cancel }}</button><button type="submit" class="cc-primary">{{ c.save }}</button></div>
     </form></dialog>
     <dialog id="cc-key-dialog" aria-labelledby="cc-key-title"><form id="cc-key-form"><h3 id="cc-key-title">{{ c.new_key }}</h3>
         <label>{{ c.name }}<input name="name" maxlength="160" required></label><fieldset><legend>{{ c.check }}</legend><div id="cc-key-checks" class="cc-fields"></div><button type="button" class="cc-more-checks" hidden>{{ c.more_checks }}</button></fieldset>

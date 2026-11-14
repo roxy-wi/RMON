@@ -159,5 +159,62 @@ class ClientRollup(ClientModel):
         table_name = 'client_rollups'
 
 
+class ClientAlertRule(ClientModel):
+    id = AutoField()
+    check = ForeignKeyField(ClientCheck, on_delete='CASCADE')
+    name = CharField(max_length=160)
+    enabled = BooleanField(default=True)
+    config = JSONField()
+    revision = IntegerField(default=1)
+    created_us = BigIntegerField()
+    last_window = BigIntegerField(default=0)
+    bad_windows = IntegerField(default=0)
+    good_windows = IntegerField(default=0)
+    active_incident_id = BigIntegerField(null=True)
+    evaluation = CharField(max_length=24, default='waiting')
+    evaluated_us = BigIntegerField(default=0)
+    last_value = JSONField(null=True)
+    sample_count = BigIntegerField(default=0)
+
+    class Meta:
+        table_name = 'client_alert_rules'
+        indexes = ((('enabled', 'id'), False),)
+
+
+class ClientIncident(ClientModel):
+    id = BigAutoField()
+    rule = ForeignKeyField(ClientAlertRule, on_delete='CASCADE')
+    opened_us = BigIntegerField()
+    closed_us = BigIntegerField(null=True)
+    snapshot = JSONField()
+
+    class Meta:
+        table_name = 'client_incidents'
+        indexes = ((('rule', 'opened_us'), False),)
+
+
+class ClientNotification(ClientModel):
+    id = BigAutoField()
+    incident = ForeignKeyField(ClientIncident, on_delete='CASCADE')
+    channel = CharField(max_length=16)
+    channel_id = IntegerField()
+    level = CharField(max_length=16)
+    message = TextField()
+    created_us = BigIntegerField()
+    available_us = BigIntegerField(default=0)
+    attempts = IntegerField(default=0)
+    owner = CharField(max_length=32, null=True)
+    lease_until_us = BigIntegerField(default=0)
+    status = CharField(max_length=16, default='pending')
+    delivered_us = BigIntegerField(null=True)
+    last_error = CharField(max_length=64, null=True)
+
+    class Meta:
+        table_name = 'client_notifications'
+        indexes = ((('incident', 'channel', 'channel_id', 'level'), True),
+                   (('status', 'available_us', 'id'), False))
+
+
 CLIENT_TABLES = [ClientProject, ClientCheck, ClientDefinition, ClientKey, ClientReceipt,
-                 ClientObservation, ClientDirtyInterval, ClientSegment, ClientSegmentDimension, ClientRollup]
+                 ClientObservation, ClientDirtyInterval, ClientSegment, ClientSegmentDimension, ClientRollup,
+                 ClientAlertRule, ClientIncident, ClientNotification]
