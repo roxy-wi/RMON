@@ -1,6 +1,7 @@
 """Render actual chart variants with Helm and validate their Kubernetes contracts."""
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 
@@ -89,6 +90,9 @@ def validate_server_roles():
 
 
 def main():
+    version = runpy.run_path(str(ROOT / 'app/version.py'))['get_service_version']()
+    chart = yaml.safe_load((ROOT / 'helm/rmon/Chart.yaml').read_text(encoding='utf-8'))
+    assert chart['appVersion'] == version, (chart['appVersion'], version)
     validate_server_roles()
     docs = render(BASE)
     apps = deployments(docs)
@@ -109,8 +113,8 @@ def main():
         assert 'affinity' in pod
         container = pod['containers'][0]
         expected_image = ('ghcr.io/roxy-wi/rmon/rmon-server:7.0' if role == 'server'
-                          else 'ghcr.io/roxy-wi/rmon/rmon-web:1.4.0')
-        assert container['image'] == expected_image
+                          else f'ghcr.io/roxy-wi/rmon/rmon-web:{version}')
+        assert container['image'] == expected_image, (role, container['image'], expected_image)
         if role != 'server':
             env = {v['name']: v.get('value') for v in container['env']}
             assert env['RMON_AGENT_IMAGE'] == 'ghcr.io/roxy-wi/rmon/rmon-agent:2.0'
