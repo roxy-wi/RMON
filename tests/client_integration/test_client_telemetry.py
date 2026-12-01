@@ -95,6 +95,24 @@ def test_create_send_and_read_with_three_platforms(client, setup):
     assert ClientDirtyInterval.select().join(ClientDefinition).where(ClientDefinition.check == setup['check']).exists()
 
 
+def test_validate_then_deliver_error_and_read_diagnostics(client, setup):
+    item = event(status='error', error={'code': 'timeout', 'message': 'Request timed out'},
+                 page_url='https://shop.example/cart', observed_at=(datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat())
+    probe = setup['collector'].post(INGEST, json={'schema_version': 1, 'project_key': setup['key']['project_key'],
+                                                'events': [item], 'validate_only': True})
+    assert probe.status_code == 200 and probe.get_json()['stored'] is False
+    assert counts(setup['project']) == (0, 0)
+    path = setup['base'] + f'/checks/{setup["check"]}'
+    assert client.get(path + '/diagnostics', headers=setup['headers']).get_json()['aggregation']['last_received_us'] is None
+    assert send(setup, [item]).status_code == 202
+    diagnostics = client.get(path + '/diagnostics', headers=setup['headers']).get_json()
+    assert diagnostics['aggregation']['pending_intervals'] == 1
+    assert diagnostics['aggregation']['last_received_us'] is not None
+    errors = client.get(path + '/errors', headers=setup['headers']).get_json()
+    assert errors['total'] == 1 and errors['groups'][0]['code'] == 'timeout'
+    assert errors['items'][0]['event']['page_url'] == 'https://shop.example/cart'
+
+
 def test_key_is_shown_once_and_never_stored_or_returned_in_lists(client, setup):
     key = setup['key']['project_key']
     stored = ClientKey.get_by_id(setup['key']['id'])

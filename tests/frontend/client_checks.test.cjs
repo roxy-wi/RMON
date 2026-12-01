@@ -76,6 +76,9 @@ function page(t, options = {}) {
         if (parts[3] === 'definitions' && settings.method === 'POST') return json({version: 2}, 201);
         if (parts[3] === 'definitions') return json({items: definitions[parts[2]]});
         if (parts[3] === 'report') return json(report(Number(parts[2]), project === 2 ? 222 : 3));
+        if (parts[3] === 'diagnostics') return json({enabled: true, aggregation: {
+            last_received_us: 1790496000000000, last_processed_us: 1790496060000000, pending_intervals: 0, failed_intervals: 0}});
+        if (parts[3] === 'errors') return json({total: 0, matched: 0, groups: [], items: [], next_before_id: null, retention_limited: false});
         if (parts[1] === 'overview') return json({items: checks[project].map(check => ({...check, report: report(check.id)})), next_after_id: null});
         if (parts[1] === 'keys' && settings.method === 'POST') {
             const key = {id: 5, ...call.payload, prefix: token.slice(0, 16), revoked: false, last_used_us: null}; keys.push(key); return json({...key, project_key: token}, 201);
@@ -98,6 +101,168 @@ function page(t, options = {}) {
     const submit = id => get(id + '-form').dispatchEvent(new w.Event('submit', {bubbles: true, cancelable: true}));
     return {w, d, calls, get, change, input, submit, logs, charts, timers, intercept(fn) { intercept = fn; }};
 }
+
+test('error report displays safe details, filters codes and keeps pagination scoped', async t => {
+    const dangerous = '<img src=x onerror=alert(1)>';
+    const ui = page(t, {search: '?view=errors', intercept(call) {
+        if (!call.route.endsWith('/errors')) return;
+        return json({total: 3, matched: 2, retention_limited: true,
+            groups: [{code: dangerous, count: 2, first_seen_us: 1790496000000000, last_seen_us: 1790496060000000}],
+            items: [{id: 42, received_us: 1790496060000000, event: {observed_at: '2026-09-27T10:00:00Z',
+                error: {code: dangerous, message: dangerous}, context: {environment: 'production', platform: 'android', app_version: '2.0', country: 'DE'},
+                page_url: 'https://shop.test/cart'}}], next_before_id: call.url.searchParams.has('before_id') ? null : 42});
+    }});
+    await until(() => ui.get('error-rows').children.length);
+    assert.ok(ui.get('error-rows').textContent.includes(dangerous));
+    assert.equal(ui.get('error-rows').querySelector('img'), null);
+    assert.match(ui.get('error-rows').textContent, /Germany \(DE\)/);
+    assert.match(ui.get('error-rows').textContent, /https:\/\/shop.test\/cart/);
+    assert.equal(ui.get('errors-retention').hidden, false);
+    ui.get('error-groups').querySelector('button').click();
+    await until(() => ui.calls.some(call => call.url.searchParams.get('code') === dangerous));
+    await until(() => !ui.get('errors-next').disabled);
+    ui.get('errors-next').click();
+    await until(() => ui.calls.at(-1).url.searchParams.get('before_id') === '42');
+    assert.equal(ui.calls.at(-1).url.searchParams.get('code'), dangerous);
+    await until(() => ui.get('panel-errors').getAttribute('aria-busy') === 'false');
+    ui.change('project', 2);
+    await until(() => ui.calls.at(-1).route === '/2/checks/20/errors');
+    assert.equal(ui.calls.at(-1).url.searchParams.has('before_id'), false);
+    assert.equal(ui.calls.at(-1).url.searchParams.has('code'), false);
+});
+
+test('error report pauses refresh during filter edits and retries failed requests', async t => {
+    let fail = true;
+    const ui = page(t, {search: '?view=errors', intercept(call) {
+        if (call.route.endsWith('/errors') && fail) return json({error: 'storage_unavailable'}, 503);
+    }});
+    await until(() => ui.get('errors-state').querySelector('button'));
+    fail = false; ui.get('errors-state').querySelector('button').click();
+    await until(() => !ui.get('errors-data').hidden);
+    ui.input(ui.get('errors-environment'), 'staging');
+    const before = ui.calls.length;
+    ui.timers.at(-1).callback(); await settle();
+    assert.equal(ui.calls.length, before);
+    ui.submit('errors');
+    await until(() => ui.calls.length > before);
+    assert.deepEqual(JSON.parse(ui.calls.at(-1).url.searchParams.get('filters')), {environment: 'staging'});
+});
+
+test('connection validation sends no session credentials and never sends a real measurement', async t => {
+    const ui = page(t, {search: '?view=connect', intercept(call) {
+        if (call.route === '/api/v1/client/events') return json({validated: 1, stored: false, schema_version: 1});
+    }});
+    await until(() => ui.get('delivery-stats').children.length);
+    ui.input(ui.get('sending-key'), token);
+    ui.get('prepare-validation').click();
+    assert.equal(ui.get('validation-payload').value.includes(token), false);
+    ui.get('validate').click();
+    await until(() => ui.get('validation-result').textContent.includes('No measurement was saved'));
+    const probe = ui.calls.find(call => call.route === '/api/v1/client/events');
+    assert.equal(probe.payload.validate_only, true);
+    assert.equal(probe.payload.project_key, token);
+    assert.equal(probe.payload.events.length, 1);
+    assert.equal(probe.credentials, 'omit'); assert.equal(probe.redirect, 'error');
+    assert.equal(probe.headers['X-CSRF-TOKEN'], undefined);
+    assert.equal(probe.headers.Authorization, undefined);
+    assert.equal(ui.w.localStorage.length, 0); assert.equal(ui.w.sessionStorage.length, 0);
+    assert.equal(ui.get('validate').disabled, false);
+});
+
+test('connection validation explains field failures and older collectors without retrying ingestion', async t => {
+    const ui = page(t, {search: '?view=connect', intercept(call) {
+        if (call.route === '/api/v1/client/events') return json({error: 'invalid_payload',
+            details: [{field: 'validate_only', message: 'Extra inputs are not permitted'}]}, 422);
+    }});
+    await until(() => ui.get('delivery-stats').children.length);
+    ui.input(ui.get('sending-key'), token); ui.get('prepare-validation').click(); ui.get('validate').click();
+    await until(() => ui.get('validation-result').textContent.includes('Update the receiving server'));
+    assert.match(ui.get('validation-result').textContent, /HTTP 422/);
+    assert.equal(ui.calls.filter(call => call.method === 'POST').length, 1);
+    assert.equal(ui.get('validation-result').textContent.includes(token), false);
+});
+
+test('connection validation distinguishes malformed JSON from an unreadable network response', async t => {
+    const ui = page(t, {search: '?view=connect', intercept(call) {
+        if (call.route === '/api/v1/client/events') throw new TypeError('Failed to fetch');
+    }});
+    await until(() => ui.get('delivery-stats').children.length);
+    ui.input(ui.get('sending-key'), token); ui.input(ui.get('validation-payload'), '{'); ui.get('validate').click();
+    await until(() => ui.get('validation-result').textContent.includes('valid JSON'));
+    assert.equal(ui.calls.filter(call => call.method === 'POST').length, 0);
+    ui.get('prepare-validation').click(); ui.get('validate').click();
+    await until(() => ui.get('validation-result').textContent.includes('TLS certificate'));
+    assert.equal(ui.calls.filter(call => call.method === 'POST').length, 1);
+});
+
+test('old validation responses cannot overwrite another project and refresh preserves edited JSON', async t => {
+    let finish;
+    const ui = page(t, {search: '?view=connect', intercept(call) {
+        if (call.route === '/api/v1/client/events') return new Promise(resolve => { finish = () => resolve(json({validated: 1, stored: false})); });
+    }});
+    await until(() => ui.get('delivery-stats').children.length);
+    ui.input(ui.get('sending-key'), token); ui.get('prepare-validation').click();
+    const edited = JSON.parse(ui.get('validation-payload').value); edited.duration_ms = 789;
+    ui.input(ui.get('validation-payload'), JSON.stringify(edited));
+    await until(() => ui.get('panel-connect').getAttribute('aria-busy') === 'false');
+    const count = ui.calls.length; ui.timers.at(-1).callback();
+    await until(() => ui.calls.length > count && ui.get('panel-connect').getAttribute('aria-busy') === 'false');
+    assert.equal(JSON.parse(ui.get('validation-payload').value).duration_ms, 789);
+    ui.get('validate').click(); await until(() => finish);
+    ui.change('project', 2); finish();
+    await until(() => ui.get('connect-check').value === '20');
+    assert.equal(ui.get('validation-result').hidden, true);
+    assert.equal(ui.get('validation-payload').value, '');
+    assert.equal(ui.get('sending-key').value, '');
+});
+
+test('connection state describes processing errors without claiming the receiver is offline', async t => {
+    const ui = page(t, {search: '?view=connect', language: 'ru', intercept(call) {
+        if (call.route.endsWith('/diagnostics')) return json({enabled: true, aggregation: {
+            last_received_us: 1790496000000000, last_processed_us: null, pending_intervals: 3, failed_intervals: 2}});
+    }});
+    await until(() => ui.get('delivery-stats').children.length);
+    assert.match(ui.get('delivery-state').textContent, /Часть измерений не удалось обработать/);
+    assert.match(ui.get('delivery-stats').textContent, /Минуты с ошибками обработки2/);
+});
+
+test('validation reports quotas and timeouts without automatic resubmission', async t => {
+    let timeout;
+    const ui = page(t, {search: '?view=connect', intercept(call) {
+        if (call.route === '/api/v1/client/events') return new Response(JSON.stringify({error: 'quota_exceeded'}),
+            {status: 429, headers: {'Content-Type': 'application/json', 'Retry-After': '12'}});
+    }});
+    await until(() => ui.get('delivery-stats').children.length);
+    ui.input(ui.get('sending-key'), token); ui.get('prepare-validation').click(); ui.get('validate').click();
+    await until(() => ui.get('validation-result').textContent.includes('HTTP 429'));
+    assert.match(ui.get('validation-result').textContent, /Retry after, seconds: 12/);
+    assert.equal(ui.calls.filter(call => call.method === 'POST').length, 1);
+    const original = ui.w.setTimeout;
+    ui.w.setTimeout = (callback, delay) => delay === 15000 ? (timeout = callback, 0) : original(callback, delay);
+    ui.intercept(call => {
+        if (call.route === '/api/v1/client/events') return new Promise((resolve, reject) => {
+            call.signal.addEventListener('abort', () => reject(new ui.w.DOMException('Aborted', 'AbortError')));
+        });
+    });
+    ui.get('validate').click(); await until(() => timeout); timeout();
+    await until(() => ui.get('validation-result').textContent.includes('15 seconds'));
+    assert.equal(ui.calls.filter(call => call.method === 'POST').length, 2);
+    assert.equal(ui.get('validate').disabled, false);
+});
+
+test('failed delivery status can be retried and does not keep an old success indicator', async t => {
+    let fail = false;
+    const ui = page(t, {search: '?view=connect', intercept(call) {
+        if (call.route.endsWith('/diagnostics') && fail) return json({error: 'storage_unavailable'}, 503);
+    }});
+    await until(() => ui.get('delivery-stats').children.length);
+    fail = true; ui.get('refresh').click();
+    await until(() => ui.get('keys-state').querySelector('button'));
+    assert.equal(ui.get('delivery-stats').children.length, 0);
+    assert.match(ui.get('delivery-state').textContent, /Unable|request|Request/);
+    fail = false; ui.get('keys-state').querySelector('button').click();
+    await until(() => ui.get('delivery-stats').children.length);
+});
 
 test('report chart follows theme changes without fetching the report again', async t => {
     const ui = page(t);

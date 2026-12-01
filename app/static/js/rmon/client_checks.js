@@ -42,7 +42,7 @@ window.RmonClientChecks = (() => {
             definitions: [], definitionCheck: null, fields: {}, metrics: {}, tab: 'overview', controller: null,
             pages: {}, chart: null, editing: null, issued: null};
         function resetPages() {
-            for (const name of ['overview', 'keys', 'events', 'alerts']) state.pages[name] = {cursor: null, previous: [], next: null};
+            for (const name of ['overview', 'keys', 'events', 'alerts', 'errors']) state.pages[name] = {cursor: null, previous: [], next: null};
         }
         resetPages();
         // This screen uses native, labelled controls, including dynamically added fields.
@@ -145,6 +145,7 @@ window.RmonClientChecks = (() => {
                 $(paginated + '-prev').disabled = true; $(paginated + '-next').disabled = true;
             }
             if (tab === 'report' && !background) $('report-data').hidden = true;
+            if (tab === 'errors' && !background) $('errors-data').hidden = true;
             try {
                 await task(controller.signal);
                 if (state.controller === controller && !controller.signal.aborted) state.refreshedAt = Date.now();
@@ -174,7 +175,11 @@ window.RmonClientChecks = (() => {
             $('project-state').classList.toggle('cc-paused', !state.project.enabled);
             if (canEdit) $('toggle-collection').textContent = t(state.project.enabled ? 'pause' : 'resume');
         }
-        function clearKey() { $('sending-key').value = ''; $('key-once').hidden = true; state.issued = null; $('example').textContent = ''; }
+        function clearValidation() {
+            state.validationController?.abort(); state.validationController = null;
+            $('validation-result').hidden = true;
+        }
+        function clearKey() { clearValidation(); $('sending-key').value = ''; $('key-once').hidden = true; state.issued = null; $('example').textContent = ''; }
         function activateProject(id, preserveCheck = false) {
             state.bootstrapController?.abort(); state.controller?.abort(); clearKey();
             state.project = state.projects.get(Number(id)) || null;
@@ -182,6 +187,9 @@ window.RmonClientChecks = (() => {
             state.definitions = []; state.definitionCheck = null;
             if (!preserveCheck) state.check = null;
             resetPages(); $('filters').replaceChildren(); state.filtersDirty = false;
+            $('errors-form').reset(); $('error-code').replaceChildren(option('', t('all'))); state.errorsDirty = false;
+            $('errors-data').hidden = true; $('validation-payload').value = '';
+            $('delivery-stats').replaceChildren(); $('delivery-state').textContent = '';
             state.refreshedAt = null; refreshStatus();
             for (const host of ['overview-cards', 'overview-rows', 'event-rows', 'key-list', 'stats', 'series-rows', 'group-rows', 'alert-rules', 'incidents']) $(host).replaceChildren();
             $('report-data').hidden = true;
@@ -212,6 +220,7 @@ window.RmonClientChecks = (() => {
                 const receiver = await request('/' + project.id + '/receiver', {method: 'PUT', body: {endpoint_id: $('receiver').value ? Number($('receiver').value) : null}});
                 project.receiver = receiver;
                 if (state.project === project) {
+                    clearValidation();
                     $('endpoint').value = receiver.ingest_url || new URL('/api/v1/client/events', location.origin).href;
                     updateExample();
                 }
@@ -254,7 +263,7 @@ window.RmonClientChecks = (() => {
         function pageQuery(name, extra = {}) {
             const cursor = state.pages[name].cursor;
             const values = {...extra};
-            if (cursor) values[['events', 'alerts'].includes(name) ? 'before_id' : 'after_id'] = cursor;
+            if (cursor) values[['events', 'alerts', 'errors'].includes(name) ? 'before_id' : 'after_id'] = cursor;
             return new URLSearchParams(values).toString();
         }
         function pageButtons(name, next) {
@@ -298,6 +307,9 @@ window.RmonClientChecks = (() => {
             const next = Number(id) || null;
             if (next === state.check) return;
             state.check = next; state.definitionCheck = null; state.definitions = [];
+            clearValidation(); $('validation-payload').value = '';
+            $('error-code').replaceChildren(option('', t('all')));
+            state.pages.errors = {cursor: null, previous: [], next: null};
             $('filters').replaceChildren(); state.filtersDirty = false; populateChecks(); urlState();
         }
         async function ensureDefinitions(signal) {
@@ -456,6 +468,9 @@ window.RmonClientChecks = (() => {
             const validTarget = !needsTarget || (target ? contract.endpoint(target) : format === 'browser');
             const ready = last && check && contract.endpoint(endpoint) && environment && platform && validTarget;
             const validKey = /^rmon_pub_[A-Za-z0-9_-]{43}$/.test(key);
+            $('prepare-validation').disabled = !last || !check;
+            $('validate').disabled = !last || !check || !contract.endpoint(endpoint) || !validKey ||
+                !$('validation-payload').value.trim() || Boolean(state.validationController);
             const keyMatches = !state.issued || state.issued.project_key !== key ||
                 state.issued.checks.includes(check?.code) && state.issued.environments.includes(environment) &&
                 (format === 'browser' ? state.issued.origins.length > 0 : format === 'json' || state.issued.allow_no_origin);
@@ -590,7 +605,94 @@ window.RmonClientChecks = (() => {
             openDialog('alert');
         }
         async function connect(signal) {
-            await ensureDefinitions(signal); updateExample(); await keys(signal);
+            const hasCheck = await ensureDefinitions(signal); updateExample();
+            $('delivery-stats').replaceChildren(); $('delivery-state').textContent = t(hasCheck ? 'loading' : 'no_checks');
+            if (hasCheck) {
+                let data;
+                try { data = await request(projectPath('/checks/' + state.check + '/diagnostics'), {signal}); }
+                catch (error) { if (!signal.aborted) $('delivery-state').textContent = t('request_error'); throw error; }
+                const quality = data.aggregation;
+                $('delivery-state').textContent = t(!data.enabled ? 'delivery_paused' : quality.failed_intervals ? 'delivery_failed' :
+                    quality.pending_intervals ? 'delivery_processing' : quality.last_received_us ? 'delivery_received' : 'delivery_waiting');
+                $('delivery-stats').replaceChildren(stat(t('last_received'), date(quality.last_received_us)),
+                    stat(t('last_processed'), date(quality.last_processed_us)), stat(t('pending_intervals'), number(quality.pending_intervals)),
+                    stat(t('failed_intervals'), number(quality.failed_intervals)));
+            }
+            await keys(signal);
+        }
+        async function validateConnection() {
+            if ($('validate').disabled) return;
+            clearValidation();
+            const controller = new AbortController(); state.validationController = controller;
+            let timedOut = false;
+            const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
+            const target = $('validation-result'); target.hidden = false; target.textContent = t('loading');
+            updateExample();
+            try {
+                let event;
+                try { event = JSON.parse($('validation-payload').value); }
+                catch (_) { throw appError('validation_json'); }
+                const response = await fetch($('endpoint').value.trim(), {
+                    method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store', signal: controller.signal,
+                    headers: {'Content-Type': 'text/plain;charset=UTF-8', Accept: 'application/json'},
+                    body: JSON.stringify({schema_version: 1, project_key: $('sending-key').value.trim(), events: [event], validate_only: true})
+                });
+                if (!(response.headers.get('Content-Type') || '').includes('application/json')) throw appError('validation_response');
+                const data = await response.json();
+                if (state.validationController !== controller) return;
+                if (!response.ok) {
+                    const lines = ['HTTP ' + response.status + ' · ' + t('collector_' + data.error)];
+                    if (!strings['collector_' + data.error]) lines[0] = 'HTTP ' + response.status + ' · ' + t('validation_rejected');
+                    for (const detail of data.details || []) {
+                        lines.push((detail.field || (detail.event !== undefined ? 'events.' + detail.event : '')) + ': ' + (detail.message || t('validation_rejected')));
+                    }
+                    if (data.details?.some(detail => detail.field === 'validate_only')) lines.push(t('validation_update'));
+                    if (response.headers.get('Retry-After')) lines.push(t('retry_after') + ': ' + response.headers.get('Retry-After'));
+                    target.textContent = lines.join('\n');
+                } else {
+                    target.textContent = t(data.validated === 1 && data.stored === false ? 'validation_ok' : 'validation_response');
+                }
+            } catch (error) {
+                if (state.validationController !== controller) return;
+                target.textContent = t(timedOut ? 'validation_timeout' : error.code || 'validation_network');
+            } finally {
+                clearTimeout(timeout);
+                if (state.validationController === controller) { state.validationController = null; updateExample(); }
+            }
+        }
+        async function errors(signal) {
+            if (!state.check) { $('errors-state').textContent = t('no_checks'); return; }
+            const filters = {};
+            for (const [field, id] of [['environment', 'environment'], ['platform', 'platform'], ['app_version', 'app-version'], ['_page_url', 'page-url']]) {
+                const value = $('errors-' + id).value.trim(); if (value) filters[field] = value;
+            }
+            const selected = $('error-code').value;
+            const query = {...period(), filters: JSON.stringify(filters), limit: 20};
+            if (selected) query.code = JSON.parse(selected) ?? '';
+            const data = await request(projectPath('/checks/' + state.check + '/errors?' + pageQuery('errors', query)), {signal});
+            $('errors-state').textContent = data.matched ? '' : t('no_errors');
+            $('errors-summary').textContent = t('errors') + ': ' + number(data.total) +
+                (selected ? ' · ' + t('matching_errors') + ': ' + number(data.matched) : '');
+            $('errors-retention').hidden = !data.retention_limited;
+            const codes = [['', t('all')], ...data.groups.map(group => [JSON.stringify(group.code), group.code || t('error_no_code')])];
+            if (selected && !codes.some(([value]) => value === selected)) codes.push([selected, JSON.parse(selected) || t('error_no_code')]);
+            options($('error-code'), codes, selected);
+            $('error-groups').replaceChildren(...data.groups.map(group => row([
+                button(group.code || t('error_no_code'), () => { $('error-code').value = JSON.stringify(group.code); changeErrorCode(); }, 'cc-link'),
+                number(group.count), date(group.first_seen_us), date(group.last_seen_us)])));
+            $('error-rows').replaceChildren(...data.items.map(record => {
+                const event = record.event, error = el('div'), context = el('div');
+                error.append(el('strong', event.error?.code || t('error_no_code')), el('p', event.error?.message || '—'));
+                for (const field of ['environment', 'platform', 'app_version', 'country']) {
+                    context.append(el('div', t(field) + ': ' + (field === 'country' ? country(event.context?.country) : event.context?.[field] || '—')));
+                }
+                const details = el('details'); details.append(el('summary', t('details')), el('pre', JSON.stringify(event, null, 2)));
+                return row([date(event.observed_at), error, context, event.page_url || '—', details]);
+            }));
+            $('errors-data').hidden = false; pageButtons('errors', data.next_before_id);
+        }
+        function changeErrorCode() {
+            state.pages.errors = {cursor: null, previous: [], next: null}; refreshView();
         }
         async function events(signal) {
             const data = await request(projectPath('/events?' + pageQuery('events', {limit: 20})), {signal});
@@ -606,11 +708,12 @@ window.RmonClientChecks = (() => {
             const tab = state.tab;
             return run(tab, async signal => {
                 await ensureChecks(signal);
-                await ({overview, report, connect, events, alerts})[tab](signal);
+                await ({overview, report, connect, events, alerts, errors})[tab](signal);
             }, {background});
         }
         function selectTab(tab) {
-            if (!['overview', 'report', 'connect', 'events', 'alerts'].includes(tab)) tab = 'overview';
+            if (!['overview', 'report', 'connect', 'events', 'alerts', 'errors'].includes(tab)) tab = 'overview';
+            if (tab !== 'connect') clearValidation();
             state.tab = tab;
             state.refreshedAt = null;
             all('[data-tab]').forEach(node => { const active = node.dataset.tab === tab; node.setAttribute('aria-selected', String(active)); node.tabIndex = active ? 0 : -1; $('panel-' + node.dataset.tab).hidden = !active; });
@@ -748,6 +851,7 @@ window.RmonClientChecks = (() => {
             await action(async () => {
                 await request('/' + project + '/keys/' + key.id, {method: 'DELETE'});
                 if (state.project?.id !== project) return;
+                clearValidation();
                 if (state.issued?.id === key.id) clearKey();
                 updateExample(); refreshView();
             });
@@ -840,7 +944,7 @@ window.RmonClientChecks = (() => {
                 const result = await request(projectPath('/keys'), {method: 'POST', body: {name: form.elements.name.value.trim(), checks,
                     environments: form.elements.environments.value.split(',').map(value => value.trim()).filter(Boolean),
                     origins: form.elements.origins.value.split('\n').map(value => value.trim()).filter(Boolean), allow_no_origin: form.elements.allow_no_origin.checked}});
-                state.issued = result; $('sending-key').value = result.project_key;
+                clearValidation(); state.issued = result; $('sending-key').value = result.project_key;
                 $('example-env').value = result.environments[0]; $('key-once').hidden = false;
                 const match = [...state.checks.values()].find(check => result.checks.includes(check.code));
                 chooseCheck(match.id); state.pages.keys = {cursor: null, previous: [], next: null}; refreshView();
@@ -851,7 +955,7 @@ window.RmonClientChecks = (() => {
                 const button = $('toggle-collection'); button.disabled = true;
                 action(async () => {
                     const result = await request('/' + project, {method: 'PATCH', body: {enabled}}); state.projects.set(result.id, result);
-                    if (state.project?.id === project) { state.project = result; heading(); }
+                    if (state.project?.id === project) { state.project = result; clearValidation(); heading(); refreshView(); }
                 }).finally(() => { button.disabled = false; });
             });
             all('[data-close]').forEach(node => node.addEventListener('click', () => { const dialog = node.closest('dialog'); if (dialog.dataset.busy !== 'true') dialog.close(); }));
@@ -884,11 +988,23 @@ window.RmonClientChecks = (() => {
         for (const name of ['report-group', 'report-outcome']) $(name).addEventListener('change', refreshView);
         $('add-filter').addEventListener('click', addFilter);
         for (const event of ['input', 'change']) $('filters').addEventListener(event, () => { state.filtersDirty = true; refreshStatus(); });
-        for (const name of ['overview', 'keys', 'events', 'alerts']) {
+        $('errors-form').addEventListener('submit', event => { event.preventDefault(); state.errorsDirty = false; changeErrorCode(); });
+        $('errors-form').addEventListener('input', () => { state.errorsDirty = true; refreshStatus(); });
+        $('error-code').addEventListener('change', changeErrorCode);
+        $('prepare-validation').addEventListener('click', () => {
+            clearValidation();
+            const last = state.definitions.at(-1), check = state.checks.get(state.check);
+            $('validation-payload').value = JSON.stringify(contract.example(last.definition, check.code, last.version,
+                $('example-env').value.trim(), $('example-platform').value.trim()), null, 2);
+            updateExample();
+        });
+        $('validate').addEventListener('click', validateConnection);
+        $('validation-payload').addEventListener('input', () => { clearValidation(); updateExample(); });
+        for (const name of ['overview', 'keys', 'events', 'alerts', 'errors']) {
             $(name + '-next').addEventListener('click', () => { const page = state.pages[name]; if (!page.next) return; page.previous.push(page.cursor); page.cursor = page.next; refreshView(); });
             $(name + '-prev').addEventListener('click', () => { const page = state.pages[name]; if (!page.previous.length) return; page.cursor = page.previous.pop(); refreshView(); });
         }
-        for (const id of ['endpoint', 'sending-key', 'example-env', 'example-platform', 'example-format', 'target']) $(id).addEventListener('input', updateExample);
+        for (const id of ['endpoint', 'sending-key', 'example-env', 'example-platform', 'example-format', 'target']) $(id).addEventListener('input', () => { clearValidation(); updateExample(); });
         $('collector').addEventListener('change', updateExample);
         $('example-format').addEventListener('change', () => {
             const platform = {browser: 'browser', dotnet: 'windows', android: 'android'}[$('example-format').value];
@@ -901,13 +1017,14 @@ window.RmonClientChecks = (() => {
         }));
         function refreshStatus() {
             const target = $('refresh-status');
-            target.hidden = !state.project || state.tab === 'connect';
+            target.hidden = !state.project;
             if (target.hidden) return;
             const parts = state.refreshedAt ? [t('last_refreshed') + ': ' + date(state.refreshedAt * 1000)] : [];
             if ($('auto-refresh').checked) {
                 if (root.querySelector('dialog[open]')) parts.push(t('refresh_paused_dialog'));
                 else if (state.tab === 'report' && state.filtersDirty) parts.push(t('refresh_paused_filters'));
-                else if (state.pages[state.tab]?.cursor) parts.push(t('refresh_paused_history'));
+                else if (state.tab === 'errors' && state.errorsDirty) parts.push(t('refresh_paused_filters'));
+                else if (state.pages[state.tab === 'connect' ? 'keys' : state.tab]?.cursor) parts.push(t('refresh_paused_history'));
                 else if (root.querySelector('[aria-busy="true"]')) parts.push(t('loading'));
             }
             target.textContent = parts.join(' · ');
@@ -915,8 +1032,9 @@ window.RmonClientChecks = (() => {
         function autoRefresh() {
             refreshStatus();
             if (!$('auto-refresh').checked || document.visibilityState !== 'visible' || !state.project ||
-                !['overview', 'report', 'events', 'alerts'].includes(state.tab) || root.querySelector('[aria-busy="true"], dialog[open]') ||
-                state.pages[state.tab]?.cursor || state.tab === 'report' && state.filtersDirty) return;
+                !['overview', 'report', 'events', 'alerts', 'errors', 'connect'].includes(state.tab) || root.querySelector('[aria-busy="true"], dialog[open]') ||
+                state.validationController || state.pages[state.tab === 'connect' ? 'keys' : state.tab]?.cursor ||
+                state.tab === 'report' && state.filtersDirty || state.tab === 'errors' && state.errorsDirty) return;
             // Focus can stay on a selector after a choice. Only unfinished edits pause refresh.
             refreshView({background: true});
         }
@@ -950,7 +1068,7 @@ window.RmonClientChecks = (() => {
             const data = await request('?limit=100', {signal: controller.signal}); data.items.forEach(project => state.projects.set(project.id, project)); state.projectsNext = data.next_after_id;
             let id = validId(params.get('project')) ? Number(params.get('project')) : data.items[0]?.id;
             if (id && !state.projects.has(id)) { const project = await request('/' + id, {signal: controller.signal}); state.projects.set(project.id, project); }
-            state.tab = ['report', 'connect', 'events', 'alerts'].includes(params.get('view')) ? params.get('view') : 'overview';
+            state.tab = ['report', 'connect', 'events', 'alerts', 'errors'].includes(params.get('view')) ? params.get('view') : 'overview';
             activateProject(id, true);
             all('[data-tab]').forEach(node => { const active = node.dataset.tab === state.tab; node.setAttribute('aria-selected', String(active)); node.tabIndex = active ? 0 : -1; $('panel-' + node.dataset.tab).hidden = !active; });
             } catch (error) {

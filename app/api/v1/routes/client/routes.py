@@ -217,6 +217,30 @@ def project_overview(project_id):
     return jsonify(items=items, next_after_id=checks[limit - 1].id if len(checks) > limit else None)
 
 
+@bp.get('/projects/<int:project_id>/checks/<int:check_id>/diagnostics')
+def check_diagnostics(project_id, check_id):
+    from app.modules.client_telemetry import diagnostics, reports
+    value = project(project_id)
+    with reports.snapshot():
+        check = ClientCheck.get_or_none((ClientCheck.id == check_id) & (ClientCheck.project == project_id))
+        if check is None:
+            raise service.TelemetryError(404, 'check_not_found', 'Check was not found')
+        result = diagnostics.connection(value, check)
+    return jsonify(result)
+
+
+@bp.get('/projects/<int:project_id>/checks/<int:check_id>/errors')
+def check_errors(project_id, check_id):
+    from app.modules.client_telemetry import diagnostics, reports
+    project(project_id)
+    with reports.snapshot():
+        check = ClientCheck.get_or_none((ClientCheck.id == check_id) & (ClientCheck.project == project_id))
+        if check is None:
+            raise service.TelemetryError(404, 'check_not_found', 'Check was not found')
+        result = diagnostics.errors(check, request.args)
+    return jsonify(result)
+
+
 @bp.get('/projects/<int:project_id>/alert-channels')
 def alert_channels(project_id):
     from app.modules.db.channel import models

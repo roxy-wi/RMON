@@ -25,7 +25,7 @@
             {% if can_edit %}<button type="button" id="cc-toggle-collection"></button>{% endif %}
         </div>
         <div class="cc-tabs" role="tablist" aria-label="{{ c.title }}">
-            {% for name, label in [('overview',c.overview),('report',c.report),('alerts',c.alerts),('connect',c.connect),('events',c.events)] %}
+            {% for name, label in [('overview',c.overview),('report',c.report),('errors',c.errors),('alerts',c.alerts),('connect',c.connect),('events',c.events)] %}
             <button type="button" role="tab" id="cc-tab-{{ name }}" aria-controls="cc-panel-{{ name }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ '0' if loop.first else '-1' }}" data-tab="{{ name }}">{{ label }}</button>
             {% endfor %}
         </div>
@@ -76,6 +76,10 @@
         <section id="cc-panel-connect" role="tabpanel" aria-labelledby="cc-tab-connect" hidden>
             <div class="cc-toolbar"><label class="cc-grow">{{ c.check }}<select id="cc-connect-check" class="cc-check-select"></select></label><button type="button" class="cc-more-checks" hidden>{{ c.more_checks }}</button><span id="cc-connect-version"></span></div>
             <div class="host-card cc-card">
+                <h3>{{ c.delivery_status }}</h3><p id="cc-delivery-state" role="status"></p>
+                <div id="cc-delivery-stats" class="cc-stats"></div><p class="cc-muted">{{ c.delivery_status_hint }}</p>
+            </div>
+            <div class="host-card cc-card">
                 <div class="cc-toolbar">
                     <label class="cc-grow">{{ lang.receivers.endpoints }}<select id="cc-receiver" disabled><option value="">{{ lang.receivers.current_origin }}</option></select></label>
                     {% if can_edit %}<button type="button" id="cc-save-receiver" disabled>{{ lang.receivers.save }}</button>{% endif %}
@@ -90,6 +94,10 @@
                 <p id="cc-target-hint" class="cc-muted" hidden>{{ c.target_hint }}</p>
                 <div class="cc-toolbar"><label>{{ c.environment }}<input id="cc-example-env" value="production" maxlength="128"></label><label>{{ c.platform }}<input id="cc-example-platform" value="browser" maxlength="128"></label><label>{{ c.example_format }}<select id="cc-example-format"><option value="json">{{ c.json }}</option><option value="curl">curl</option><option value="browser">{{ c.browser }}</option><option value="dotnet">Windows / .NET</option><option value="android">Android / Java</option></select></label><button type="button" id="cc-copy-example" disabled>{{ c['copy'] }}</button></div>
                 <p id="cc-example-hint" class="cc-notice">{{ c.preview_hint }}</p><p id="cc-example-state" role="status">{{ c.sample_setup }}</p><pre id="cc-example" tabindex="0"></pre><p class="cc-muted">{{ c.delivery_hint }}</p>
+                <h3>{{ c.validate_connection }}</h3><p class="cc-muted">{{ c.validate_hint }}</p>
+                <div class="cc-toolbar"><button type="button" id="cc-prepare-validation" disabled>{{ c.prepare_validation }}</button><button type="button" id="cc-validate" disabled>{{ c.validate_connection }}</button></div>
+                <label>{{ c.validation_payload }}<textarea id="cc-validation-payload" rows="6" maxlength="49152" spellcheck="false"></textarea></label>
+                <p id="cc-validation-result" role="status" class="cc-notice" hidden></p>
             </div>
             <div class="cc-section-head"><h3>{{ c['keys'] }}</h3>{% if can_edit %}<button type="button" id="cc-new-key" class="cc-primary">+ {{ c.new_key }}</button>{% endif %}</div>
             <div id="cc-keys-state" role="status"></div><div id="cc-key-list" class="cc-fields"></div>
@@ -103,6 +111,26 @@
             <div id="cc-alerts-state" role="status"></div><div id="cc-alert-rules" class="cc-fields"></div>
             <h3>{{ c.incidents }}</h3><div id="cc-incidents" class="cc-fields"></div>
             <div class="cc-pagination"><button type="button" id="cc-alerts-prev" disabled>{{ c.previous }}</button><button type="button" id="cc-alerts-next" disabled>{{ c.next }}</button></div>
+        </section>
+        <section id="cc-panel-errors" role="tabpanel" aria-labelledby="cc-tab-errors" hidden>
+            <form id="cc-errors-form">
+                <div class="cc-toolbar"><label class="cc-grow">{{ c.check }}<select id="cc-errors-check" class="cc-check-select"></select></label><button type="button" class="cc-more-checks" hidden>{{ c.more_checks }}</button></div>
+                <div class="cc-toolbar">
+                    <label>{{ c.environment }}<input id="cc-errors-environment" maxlength="128"></label>
+                    <label>{{ c.platform }}<input id="cc-errors-platform" maxlength="128"></label>
+                    <label>{{ c.app_version }}<input id="cc-errors-app-version" maxlength="128"></label>
+                    <label class="cc-grow">{{ c.page_url }}<input id="cc-errors-page-url" maxlength="2048"></label>
+                    <button type="submit" class="cc-primary">{{ c.apply }}</button>
+                </div>
+            </form>
+            <p class="cc-muted">{{ c.error_report_hint }}</p><div id="cc-errors-state" role="status"></div>
+            <div id="cc-errors-data" hidden>
+                <p id="cc-errors-summary"></p><p id="cc-errors-retention" class="cc-notice" hidden>{{ c.error_retention_hint }}</p>
+                <div class="host-card cc-card"><h3>{{ c.error_codes }}</h3><div class="cc-table-wrap" tabindex="0" role="region" aria-label="{{ c.error_codes }}"><table class="cc-table"><thead><tr><th>{{ c.code }}</th><th>{{ c.observations }}</th><th>{{ c.first_seen }}</th><th>{{ c.last_seen }}</th></tr></thead><tbody id="cc-error-groups"></tbody></table></div></div>
+                <label>{{ c.code }}<select id="cc-error-code"><option value="">{{ c.all }}</option></select></label>
+                <div class="cc-table-wrap" tabindex="0" role="region" aria-label="{{ c.errors }}"><table class="cc-table"><thead><tr><th>{{ c.time }}</th><th>{{ c.error_details }}</th><th>{{ c.client_context }}</th><th>{{ c.page_url }}</th><th>{{ c.details }}</th></tr></thead><tbody id="cc-error-rows"></tbody></table></div>
+            </div>
+            <div class="cc-pagination"><button type="button" id="cc-errors-prev" disabled>{{ c.previous }}</button><button type="button" id="cc-errors-next" disabled>{{ c.next }}</button></div>
         </section>
         <section id="cc-panel-events" role="tabpanel" aria-labelledby="cc-tab-events" hidden>
             <h3>{{ c.events }}</h3><div id="cc-events-state" role="status"></div>

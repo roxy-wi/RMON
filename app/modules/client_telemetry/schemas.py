@@ -223,6 +223,7 @@ class Batch(Contract):
     schema_version: Literal[1]
     project_key: Annotated[str, Field(pattern=r'^rmon_pub_[A-Za-z0-9_-]{43}$')]
     events: list[Event] = Field(min_length=1, max_length=MAX_BATCH_EVENTS)
+    validate_only: bool = False
 
     @field_validator('schema_version', mode='before')
     @classmethod

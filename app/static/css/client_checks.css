@@ -88,6 +88,12 @@
 .cc .cc-check-measurement span { font-size: 12px; }
 .cc .cc-check-measurement strong { margin: 0; font-weight: 500; font-size: 22px; font-variant-numeric: tabular-nums; }
 .cc .cc-check-state { margin-left: auto; color: var(--host-muted); }
+.cc #cc-delivery-stats strong { font-size: 16px; }
+.cc #cc-validation-payload { font-family: Consolas, monospace; }
+.cc #cc-validation-result { white-space: pre-wrap; }
+.cc #cc-error-code { max-width: 420px; }
+.cc #cc-error-rows td:nth-child(2) { min-width: 220px; }
+.cc #cc-error-rows td:nth-child(3) { min-width: 180px; }
 @media (max-width: 800px) {
     .cc { margin: 12px 12px 24px; }
     .cc .cc-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
