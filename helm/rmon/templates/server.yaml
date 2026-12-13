@@ -44,7 +44,7 @@ spec:
       {{- include "rmon.colocate" . | nindent 6 }}
       containers:
         - name: server
-          image: {{ include "rmon.image" (dict "image" .Values.server.image "version" "7.0") | quote }}
+          image: {{ include "rmon.image" (dict "image" .Values.server.image "version" "7.1") | quote }}
           imagePullPolicy: {{ .Values.server.image.pullPolicy }}
           command: [python, -m, modules.common.runtime]
           securityContext:

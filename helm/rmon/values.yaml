@@ -97,7 +97,7 @@ server:
   roles: [classic]
   image:
     repository: ghcr.io/roxy-wi/rmon/rmon-server
-    tag: "7.0"
+    tag: "7.1"
     digest: ""
     pullPolicy: IfNotPresent
   # The same token is used by RMON and its result server.

@@ -112,7 +112,7 @@ def main():
         assert pod['securityContext']['fsGroup'] == 33
         assert 'affinity' in pod
         container = pod['containers'][0]
-        expected_image = ('ghcr.io/roxy-wi/rmon/rmon-server:7.0' if role == 'server'
+        expected_image = ('ghcr.io/roxy-wi/rmon/rmon-server:7.1' if role == 'server'
                           else f'ghcr.io/roxy-wi/rmon/rmon-web:{version}')
         assert container['image'] == expected_image, (role, container['image'], expected_image)
         if role != 'server':

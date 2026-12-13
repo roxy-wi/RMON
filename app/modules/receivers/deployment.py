@@ -83,7 +83,7 @@ def inventory(server, action):
                 config['rmon-server'][option] = value
         output = io.StringIO()
         config.write(output)
-        image = os.getenv('RMON_SERVER_IMAGE') or source.get('server_deployment', 'image', fallback='ghcr.io/roxy-wi/rmon/rmon-server:7.0')
+        image = os.getenv('RMON_SERVER_IMAGE') or source.get('server_deployment', 'image', fallback='ghcr.io/roxy-wi/rmon/rmon-server:7.1')
         ports = ([f'{server.bind_ip}:{server.classic_port}:5100'] if 'classic' in server.roles else [])
         ports += ([f'{server.bind_ip}:{server.client_port}:5102'] if 'client' in server.roles else [])
         # Encoding prevents Ansible interpreting braces in database credentials.

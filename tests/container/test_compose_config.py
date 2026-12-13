@@ -101,7 +101,7 @@ def test_dotenv_preserves_literal_secrets_and_external_server_settings(compose_c
 def test_same_host_server_shares_config_database_and_token(compose_config):
     config = compose_config(server=True)
     web, server = (config['services'][name] for name in ('web', 'server'))
-    assert server['image'] == 'ghcr.io/roxy-wi/rmon/rmon-server:7.0'
+    assert server['image'] == 'ghcr.io/roxy-wi/rmon/rmon-server:7.1'
     assert server['user'] == '33:33'
     for target in ('/etc/rmon', '/var/lib/rmon'):
         assert mounts(web)[target]['source'] == mounts(server)[target]['source']
