@@ -267,7 +267,12 @@ def test_agent_and_channel_editors_use_their_frontend_contract_ids(client, auth_
     _assert_unique_ids(
         agents,
         {
-            'add-agent-page-overview',
+            'add-agent-page',
+            'agent-editor-form',
+            'agent-editor-title',
+            'agent-editor-cancel',
+            'agent-editor-reconfigure',
+            'agent-editor-save',
             'add-region-page-overview',
             'add-country-page-overview',
         },

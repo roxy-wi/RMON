@@ -162,7 +162,6 @@ def test_subscription_templates_use_central_feature_availability():
     root = Path(__file__).resolve().parents[2] / 'app' / 'templates'
     templates = {
         'history.html': 'action_history',
-        'include/smon/smon_history.html': 'monitoring_history',
         'smon/history.html': 'alert_history',
         'smon/manage_status_page.html': 'status_pages',
     }

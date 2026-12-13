@@ -5,6 +5,7 @@ import requests
 
 from app.modules.db.db_model import (MultiCheck, SMON, SmonHistory, SmonHttpCheck,
                                      SmonPingCheck, SmonTcpCheck)
+from app.modules.subscription import access
 from app.modules.tools import check_detail as detail
 
 
@@ -139,14 +140,18 @@ def test_detail_endpoint_checks_group_type_and_location(client, auth_headers, de
         detail.snapshot(multi.id, 2, 99999, now=NOW)
 
 
-def test_detail_keeps_subscription_policy(client, auth_headers, detail_checks, monkeypatch):
-    from app.modules.roxywi.exception import RoxywiPermissionError
+@pytest.mark.security
+@pytest.mark.parametrize('plan, expected', [('home', 403), ('enterprise', 200)])
+def test_detail_requires_monitoring_history(client, auth_headers, detail_checks, monkeypatch, plan, expected):
     multi, _ = detail_checks()
-    def deny(*args, **kwargs):
-        raise RoxywiPermissionError('denied')
-    monkeypatch.setattr('app.modules.subscription.access.require_feature', deny)
+    monkeypatch.setattr(access, 'SUBSCRIPTION_ENFORCEMENT_ENABLED', True)
+    monkeypatch.setattr(access.roxywi_common, 'return_user_subscription',
+                        lambda: {'user_status': 1, 'user_plan': plan})
     for suffix in ('', '/data'):
-        assert client.get(f'/rmon/dashboard/{multi.id}/2{suffix}', headers=auth_headers(1, 1)).status_code == 403
+        response = client.get(f'/rmon/dashboard/{multi.id}/2{suffix}', headers=auth_headers(1, 1))
+        assert response.status_code == expected
+        if expected == 403:
+            assert response.json['error'] == access.FEATURE_POLICIES[access.MONITORING_HISTORY].error
 
 
 def test_detail_page_honors_group_membership_check(client, auth_headers, detail_checks, monkeypatch):

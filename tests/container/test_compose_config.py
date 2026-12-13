@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import re
+import runpy
 import shutil
 import subprocess
 
@@ -9,6 +11,14 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+VERSION = runpy.run_path(str(ROOT / 'app/version.py'))['get_service_version']()
+WEB_IMAGE = f'ghcr.io/roxy-wi/rmon/rmon-web:{VERSION}'
+
+
+def test_release_version_matches_package_format_and_example_image():
+    assert re.fullmatch(r'\d+\.\d+\.\d+', VERSION)
+    example = (ROOT / '.env.example').read_text(encoding='utf-8')
+    assert f'RMON_WEB_IMAGE={WEB_IMAGE}' in example.splitlines()
 
 
 @pytest.fixture
@@ -54,7 +64,7 @@ def test_default_deployment_uses_published_web_image_and_separates_tls(compose_c
     config = compose_config()
     assert set(config['services']) == {'web', 'proxy', 'scheduler', 'operations'}
     web, proxy = config['services']['web'], config['services']['proxy']
-    assert web['image'] == 'ghcr.io/roxy-wi/rmon/rmon-web:2.0'
+    assert web['image'] == WEB_IMAGE
     assert proxy['image'] == 'rmon-proxy:local'
     assert not web.get('ports')
     assert '/etc/ssl/certs/rmon' not in mounts(web)
