@@ -3,7 +3,7 @@ name: Docker image and Helm chart
 on:
   workflow_dispatch:
   push:
-    branches: [main, release/1.4.0]
+    branches: [main, release/1.4.0, release/2.0]
     tags: ['helm-*']
     paths:
       - 'helm/**'
@@ -12,7 +12,7 @@ on:
       - 'Dockerfile'
       - '.github/workflows/helm-oci.yml'
   pull_request:
-    branches: [main, release/1.4.0]
+    branches: [main, release/1.4.0, release/2.0]
 
 permissions:
   contents: read
@@ -65,7 +65,7 @@ jobs:
         shell: bash
         run: |
           export DOCKER_CONFIG="$(mktemp -d)"
-          docker pull ghcr.io/roxy-wi/rmon/rmon-server:7.0
+          docker pull ghcr.io/roxy-wi/rmon/rmon-server:7.1
           docker manifest inspect ghcr.io/roxy-wi/rmon/rmon-agent:2.0 > /dev/null
       - name: Validate release metadata
         id: release
@@ -109,7 +109,7 @@ jobs:
           sudo install kind-linux-amd64 /usr/local/bin/kind
           kind create cluster --name rmon-chart-test --wait 120s
           kind load docker-image rmon-web-test:ci --name rmon-chart-test
-          kind load docker-image ghcr.io/roxy-wi/rmon/rmon-server:7.0 --name rmon-chart-test
+          kind load docker-image ghcr.io/roxy-wi/rmon/rmon-server:7.1 --name rmon-chart-test
       - name: Verify fresh install, persistence, maintenance, HTTPS and mTLS
         run: python3 tests/helm/cluster_smoke.py
       - name: Kubernetes diagnostics on failure
@@ -147,7 +147,7 @@ jobs:
           export IMAGE_DIGEST
           web_digest=$(docker buildx imagetools inspect "${WEB_IMAGE}:${APP_VERSION}" --format '{{json .Manifest}}' | jq -r .digest)
           test "$web_digest" = "$IMAGE_DIGEST"
-          server_ref=$(docker image inspect ghcr.io/roxy-wi/rmon/rmon-server:7.0 --format '{{index .RepoDigests 0}}')
+          server_ref=$(docker image inspect ghcr.io/roxy-wi/rmon/rmon-server:7.1 --format '{{index .RepoDigests 0}}')
           export SERVER_DIGEST="${server_ref#*@}"
           python3 - <<'PY'
           import os, re, yaml

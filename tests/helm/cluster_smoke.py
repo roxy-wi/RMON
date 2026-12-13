@@ -47,7 +47,7 @@ with opener.open(request, timeout=45) as response:
     assert json.load(response)['status'] == 'done'
 os.environ['RMON_SCHEDULER_ENABLED'] = '0'
 from app.modules.tools.common import _server_runtime_version
-assert _server_runtime_version() == '7.0'
+assert _server_runtime_version() == '7.1'
 db = sqlite3.connect('/var/lib/rmon/rmon.db')
 db.execute('CREATE TABLE IF NOT EXISTS helm_persistence_test (id INTEGER PRIMARY KEY, value TEXT)')
 db.execute("INSERT OR IGNORE INTO helm_persistence_test VALUES (1, 'preserved')")

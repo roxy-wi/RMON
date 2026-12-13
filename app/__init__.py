@@ -36,10 +36,12 @@ from app.api.v1.routes.main import bp as main_api_v1_0_bp
 from app.api.v1.routes.user import bp as user_api_v1_0_bp
 from app.api.v1.routes.server import bp as server_api_v1_0_bp
 from app.api.v1.routes.rmon import bp as rmon_api_v1_0_bp
+from app.api.v1.routes.client import bp as client_api_v1_0_bp
 
 main_api_v1_0_bp.register_blueprint(user_api_v1_0_bp, url_prefix='/user')
 main_api_v1_0_bp.register_blueprint(server_api_v1_0_bp, url_prefix='/server')
 main_api_v1_0_bp.register_blueprint(rmon_api_v1_0_bp, url_prefix='/rmon')
+main_api_v1_0_bp.register_blueprint(client_api_v1_0_bp, url_prefix='/client')
 app.register_blueprint(main_api_v1_0_bp, url_prefix='/api/v1.0')
 
 from app.routes.main import bp as main_bp
@@ -61,6 +63,9 @@ app.register_blueprint(logs_bp, url_prefix='/logs')
 app.register_blueprint(oidc_bp, url_prefix='/oidc')
 app.register_blueprint(server_bp, url_prefix='/server')
 app.register_blueprint(admin_bp, url_prefix='/admin')
+from app.modules.receivers.routes import api as receivers_api, pages as receiver_pages
+app.register_blueprint(receivers_api)
+app.register_blueprint(receiver_pages)
 
 from app import login
 from app import jobs

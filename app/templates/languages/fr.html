@@ -1,9 +1,12 @@
 {% set lang_short = 'fr' %}
+{% import 'languages/client_fr.html' as client_catalog %}
+{% set client_checks = client_catalog.client_checks %}
 {% set agent_transport = {
     "section": "Agent connections",
     "label": "Result delivery",
     "preserve": "Keep current configuration",
     "unknown": "Not yet verified",
+    "unavailable": "Indisponible",
     "pending": "Changes pending application",
     "checked": "Connection verified",
     "help": "Uses the agent owner's group settings. Apply connection changes with Reconfigure. Configure the result server for the selected mode. The agent management API remains HTTP.",
@@ -305,10 +308,6 @@
         "not_added": "Vous n\'avez pas ajouté de serveurs dans le service RMON",
         "create_server": "Créez votre premier serveur",
         "see_check": "pour voir si de nouveaux contrôles ont été ajoutés",
-        "do_not_sort": "Ne pas trier",
-        "do_not_sort_by_status": "Ne pas trier par statut",
-        "sort_status": "Trier par statut",
-        "status_summary": "Résumé du statut",
         "enabled_checks": "Contrôles activés",
         "http_status_check": "Vérification du statut HTTP",
         "body_status_check": "Vérification de la réponse du corps",
@@ -876,3 +875,6 @@
     "proxy_username": "Utilisateur du proxy",
     "proxy_password": "Mot de passe du proxy"
 } %}
+
+{% from 'languages/receivers_fr.html' import receivers as receiver_labels %}
+{% set receivers = receiver_labels %}
