@@ -19,7 +19,7 @@ def inject_subscription_features():
 @app.before_request
 def check_login():
     allowed_endpoints = (
-        'login_page', 'static', 'main.show_roxywi_version', 'smon.show_smon_status_page', 'smon.smon_history_statuses_avg',
+        'login_page', 'static', 'main.client_sdk', 'main.show_roxywi_version', 'smon.show_smon_status_page', 'smon.smon_history_statuses_avg',
         'smon.smon_history_statuses', 'smon.agent_get_checks', 'smon.get_check_status', 'smon.smon_history_metric', 'api', 'favicon',
         'prometheus_metrics', 'api_v1_0_main.spec', 'api_v1_0_main.swagger_ui', 'api_v1_0_main.do_login',
         'oidc.public_providers', 'oidc.oidc_login', 'oidc.oidc_callback',

@@ -179,7 +179,15 @@ window.RmonClientChecks = (() => {
             state.validationController?.abort(); state.validationController = null;
             $('validation-result').hidden = true;
         }
-        function clearKey() { clearValidation(); $('sending-key').value = ''; $('key-once').hidden = true; state.issued = null; $('example').textContent = ''; }
+        function clearKey() {
+            clearValidation();
+            $('sending-key').value = '';
+            $('key-once').hidden = true;
+            state.issued = null;
+            $('example').textContent = '';
+            $('sdk-usage').hidden = true;
+            $('sdk-call').textContent = '';
+        }
         function activateProject(id, preserveCheck = false) {
             state.bootstrapController?.abort(); state.controller?.abort(); clearKey();
             state.project = state.projects.get(Number(id)) || null;
@@ -445,6 +453,25 @@ window.RmonClientChecks = (() => {
                 updateChartTheme();
             }
         }
+        function browserFormat() {
+            return ['sdk', 'browser'].includes($('example-format').value);
+        }
+        function showSdkExample(config, definition) {
+            $('example').textContent = contract.sdkTag(root.dataset.sdk, config);
+            const code = contract.literal(config.check);
+            if (config.preset === 'operation') {
+                $('sdk-instructions').textContent = t('sdk_operation');
+                $('sdk-call').textContent = `const measure = window.rmonOperations?.[${code}];\nconst result = await (measure ? measure(() => yourOperation()) : yourOperation());`;
+            } else if (config.preset === 'custom') {
+                const {metrics, context, duration_ms, status} = contract.example(definition, config.check, config.version);
+                delete context.environment;
+                delete context.platform;
+                const data = {status, duration_ms, metrics, context};
+                $('sdk-instructions').textContent = t('sdk_custom');
+                $('sdk-call').textContent = `window.rmonChecks?.[${code}]?.(${contract.literal(data)});`;
+            }
+            $('sdk-usage').hidden = !$('sdk-call').textContent;
+        }
         function updateExample() {
             const last = state.definitions.at(-1);
             const check = state.checks.get(state.check);
@@ -455,17 +482,17 @@ window.RmonClientChecks = (() => {
                 options($('collector'), [['', t('custom_collector')], ...compatible.map(item => [item.id, t('preset_' + item.id + '_name')])], compatible[0]?.id || '');
                 $('collector').dataset.check = identity;
                 $('target').value = '';
-                if (compatible.length) { $('example-format').value = 'browser'; $('example-platform').value = 'browser'; }
+                if (compatible.length) { $('example-format').value = 'sdk'; $('example-platform').value = 'browser'; }
             }
             const preset = presets.list.find(item => item.id === $('collector').value);
-            for (const option of $('example-format').options) option.disabled = Boolean(preset && !['json', 'curl', ...preset.formats].includes(option.value));
-            if ($('example-format').selectedOptions[0].disabled) $('example-format').value = 'browser';
+            for (const option of $('example-format').options) option.disabled = Boolean(preset && !['json', 'curl', 'sdk', ...preset.formats].includes(option.value));
+            if ($('example-format').selectedOptions[0].disabled) $('example-format').value = 'sdk';
             const format = $('example-format').value, automatic = preset && !['json', 'curl'].includes(format);
             const platform = $('example-platform').value.trim();
             const needsTarget = automatic && preset.id === 'http_reachability';
             const target = $('target').value.trim();
             $('target-field').hidden = $('target-hint').hidden = !needsTarget;
-            const validTarget = !needsTarget || (target ? contract.endpoint(target) : format === 'browser');
+            const validTarget = !needsTarget || (target ? contract.endpoint(target) : browserFormat());
             const ready = last && check && contract.endpoint(endpoint) && environment && platform && validTarget;
             const validKey = /^rmon_pub_[A-Za-z0-9_-]{43}$/.test(key);
             $('prepare-validation').disabled = !last || !check;
@@ -473,15 +500,33 @@ window.RmonClientChecks = (() => {
                 !$('validation-payload').value.trim() || Boolean(state.validationController);
             const keyMatches = !state.issued || state.issued.project_key !== key ||
                 state.issued.checks.includes(check?.code) && state.issued.environments.includes(environment) &&
-                (format === 'browser' ? state.issued.origins.length > 0 : format === 'json' || state.issued.allow_no_origin);
+                (browserFormat() ? state.issued.origins.length > 0 : format === 'json' || state.issued.allow_no_origin);
             $('copy-example').disabled = !ready || !validKey || !keyMatches;
             $('example-state').textContent = !validTarget ? t('target_required') : !ready ? t('sample_setup') :
                 !validKey ? t('sample_key_required') : !keyMatches ? t('sample_key_scope') : '';
+            $('example').textContent = '';
+            $('sdk-usage').hidden = true;
+            $('sdk-call').textContent = '';
+            const sendingKey = validKey ? key : 'YOUR_SENDING_KEY';
+            if (format === 'sdk') {
+                $('example-hint').textContent = t('install_sdk');
+                if (!ready) return;
+                const config = {key: sendingKey, check: check.code, version: last.version,
+                    preset: preset?.id || 'custom', endpoint, environment, platform};
+                if (needsTarget && target) config.target = target;
+                showSdkExample(config, last.definition);
+                return;
+            }
             $('example-hint').textContent = automatic ? t('install_' + format) + ' ' +
                 (preset.id === 'operation' ? t('operation_' + format) : t('preset_' + preset.id + '_description')) : t('preview_hint');
-            $('example').textContent = !ready ? '' : automatic ? presets.snippet(preset.id, format, endpoint, validKey ? key : 'YOUR_SENDING_KEY',
-                presets.event(check.code, last.version, environment, platform), target) : contract.snippet(format, endpoint, validKey ? key : 'YOUR_SENDING_KEY',
-                contract.example(last.definition, check.code, last.version, environment, platform));
+            if (!ready) return;
+            if (automatic) {
+                const event = presets.event(check.code, last.version, environment, platform);
+                $('example').textContent = presets.snippet(preset.id, format, endpoint, sendingKey, event, target);
+            } else {
+                const example = contract.example(last.definition, check.code, last.version, environment, platform);
+                $('example').textContent = contract.snippet(format, endpoint, sendingKey, example);
+            }
         }
         async function keys(signal) {
             const data = await request(projectPath('/keys?' + pageQuery('keys', {limit: 20})), {signal});
@@ -934,13 +979,13 @@ window.RmonClientChecks = (() => {
                 const form = $('key-form'); form.reset();
                 form.elements.name.value = state.checks.get(state.check)?.name || '';
                 form.elements.environments.value = $('example-env').value.trim() || 'production';
-                form.elements.allow_no_origin.checked = $('example-format').value !== 'browser';
+                form.elements.allow_no_origin.checked = !browserFormat();
                 keyChoices(false); openDialog('key');
             });
             formAction('key', async form => {
                 const checks = [...$('key-checks').querySelectorAll('input:checked')].map(input => input.value);
                 if (!checks.length || checks.length > 100) throw appError('validation_error');
-                if ($('example-format').value === 'browser' && !form.elements.origins.value.trim()) throw appError('browser_origin_required');
+                if (browserFormat() && !form.elements.origins.value.trim()) throw appError('browser_origin_required');
                 const result = await request(projectPath('/keys'), {method: 'POST', body: {name: form.elements.name.value.trim(), checks,
                     environments: form.elements.environments.value.split(',').map(value => value.trim()).filter(Boolean),
                     origins: form.elements.origins.value.split('\n').map(value => value.trim()).filter(Boolean), allow_no_origin: form.elements.allow_no_origin.checked}});
@@ -1007,7 +1052,7 @@ window.RmonClientChecks = (() => {
         for (const id of ['endpoint', 'sending-key', 'example-env', 'example-platform', 'example-format', 'target']) $(id).addEventListener('input', () => { clearValidation(); updateExample(); });
         $('collector').addEventListener('change', updateExample);
         $('example-format').addEventListener('change', () => {
-            const platform = {browser: 'browser', dotnet: 'windows', android: 'android'}[$('example-format').value];
+            const platform = {sdk: 'browser', browser: 'browser', dotnet: 'windows', android: 'android'}[$('example-format').value];
             if (platform && ['browser', 'windows', 'android'].includes($('example-platform').value)) $('example-platform').value = platform;
             updateExample();
         });

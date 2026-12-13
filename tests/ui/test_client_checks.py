@@ -39,6 +39,27 @@ def test_client_workspace_renders_localized_controls_and_navigation(client, auth
     assert {'cc-template', 'cc-collector', 'cc-target', 'cc-example-hint'} <= set(Document(text).ids)
     assert strings['custom_template'] in text
     assert 'client_presets.js' in text
+    assert 'data-sdk="/sdk/v1.js"' in text
+    assert 'value="sdk">JavaScript SDK' in text
+    assert strings['install_sdk']
+
+
+@pytest.mark.ui
+def test_browser_sdk_is_public_cacheable_and_independent_of_the_database(client, monkeypatch):
+    from app.modules.db.db_model import conn
+
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail('Loading the SDK should not require a database connection')
+
+    monkeypatch.setattr(conn, 'connect', unexpected_connection)
+    response = client.get('/sdk/v1.js', headers={'Origin': 'https://shop.example'})
+    assert response.status_code == 200
+    assert response.mimetype == 'text/javascript'
+    assert response.headers['Access-Control-Allow-Origin'] == '*'
+    assert response.cache_control.public and response.cache_control.max_age > 0
+    assert 'Set-Cookie' not in response.headers
+    assert b'document.currentScript' in response.data
+    assert client.get('/sdk/v1.js', headers={'If-None-Match': response.headers['ETag']}).status_code == 304
 
 
 @pytest.mark.ui

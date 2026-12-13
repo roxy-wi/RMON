@@ -1,4 +1,4 @@
-<section id="client-checks" class="cc" data-can-edit="{{ 'true' if can_edit else 'false' }}" data-api="{{ url_for('api_v1_0_main.client.projects') }}">
+<section id="client-checks" class="cc" data-sdk="{{ url_for('main.client_sdk') }}" data-can-edit="{{ 'true' if can_edit else 'false' }}" data-api="{{ url_for('api_v1_0_main.client.projects') }}">
     <script id="cc-strings" type="application/json">{{ c|tojson }}</script>
     <script id="cc-receiver-strings" type="application/json">{{ lang.receivers|tojson }}</script>
     {% include 'client/preset_labels.html' %}
@@ -92,8 +92,10 @@
                 <label>{{ c.collector }}<select id="cc-collector"><option value="">{{ c.custom_collector }}</option></select></label>
                 <label id="cc-target-field" hidden>{{ c.target_url }}<input id="cc-target" type="url" maxlength="2048" placeholder="https://shop.example.com/health"></label>
                 <p id="cc-target-hint" class="cc-muted" hidden>{{ c.target_hint }}</p>
-                <div class="cc-toolbar"><label>{{ c.environment }}<input id="cc-example-env" value="production" maxlength="128"></label><label>{{ c.platform }}<input id="cc-example-platform" value="browser" maxlength="128"></label><label>{{ c.example_format }}<select id="cc-example-format"><option value="json">{{ c.json }}</option><option value="curl">curl</option><option value="browser">{{ c.browser }}</option><option value="dotnet">Windows / .NET</option><option value="android">Android / Java</option></select></label><button type="button" id="cc-copy-example" disabled>{{ c['copy'] }}</button></div>
-                <p id="cc-example-hint" class="cc-notice">{{ c.preview_hint }}</p><p id="cc-example-state" role="status">{{ c.sample_setup }}</p><pre id="cc-example" tabindex="0"></pre><p class="cc-muted">{{ c.delivery_hint }}</p>
+                <div class="cc-toolbar"><label>{{ c.environment }}<input id="cc-example-env" value="production" maxlength="128"></label><label>{{ c.platform }}<input id="cc-example-platform" value="browser" maxlength="128"></label><label>{{ c.example_format }}<select id="cc-example-format"><option value="json">{{ c.json }}</option><option value="curl">curl</option><option value="sdk">JavaScript SDK</option><option value="browser">{{ c.browser }}</option><option value="dotnet">Windows / .NET</option><option value="android">Android / Java</option></select></label><button type="button" id="cc-copy-example" disabled>{{ c['copy'] }}</button></div>
+                <p id="cc-example-hint" class="cc-notice">{{ c.preview_hint }}</p><p id="cc-example-state" role="status">{{ c.sample_setup }}</p><pre id="cc-example" tabindex="0"></pre>
+                <div id="cc-sdk-usage" hidden><p id="cc-sdk-instructions" class="cc-muted"></p><pre id="cc-sdk-call" tabindex="0"></pre></div>
+                <p class="cc-muted">{{ c.delivery_hint }}</p>
                 <h3>{{ c.validate_connection }}</h3><p class="cc-muted">{{ c.validate_hint }}</p>
                 <div class="cc-toolbar"><button type="button" id="cc-prepare-validation" disabled>{{ c.prepare_validation }}</button><button type="button" id="cc-validate" disabled>{{ c.validate_connection }}</button></div>
                 <label>{{ c.validation_payload }}<textarea id="cc-validation-payload" rows="6" maxlength="49152" spellcheck="false"></textarea></label>

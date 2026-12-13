@@ -14,7 +14,7 @@ function collector(t) {
     const dom = new JSDOM('', {url: 'https://shop.test/catalog?private=1#fragment', runScripts: 'outside-only'});
     t.after(() => dom.window.close());
     const w = dom.window, calls = [], warnings = [];
-    for (const file of ['client_contract', 'client_presets']) w.eval(fs.readFileSync(path.join(root, 'app/static/js/rmon/' + file + '.js'), 'utf8'));
+    for (const file of ['sdk-v1', 'client_contract', 'client_presets']) w.eval(fs.readFileSync(path.join(root, 'app/static/js/rmon/' + file + '.js'), 'utf8'));
     w.console.warn = (...args) => warnings.push(args);
     w.fetch = async (url, options) => { calls.push({url, ...options}); return new Response('{}', {status: options.method === 'HEAD' ? 200 : 202}); };
     const nativeTimeout = w.setTimeout.bind(w);

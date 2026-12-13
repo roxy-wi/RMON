@@ -1,7 +1,7 @@
 import os
 from typing import Union, Literal
 
-from flask import render_template, g, send_from_directory, jsonify, abort
+from flask import render_template, g, send_from_directory, jsonify, abort, request
 from flask_jwt_extended import jwt_required
 from flask_pydantic import validate
 from pydantic import IPvAnyAddress
@@ -38,8 +38,21 @@ def client_checks():
     return response
 
 
+@bp.get('/sdk/v1.js')
+def client_sdk():
+    """Serve the same cacheable browser SDK to every site."""
+    response = send_from_directory(app.static_folder, 'js/rmon/sdk-v1.js',
+                                   mimetype='text/javascript', max_age=3600)
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    response.headers['Cross-Origin-Resource-Policy'] = 'cross-origin'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
 @app.before_request
 def db_connect():
+    if request.endpoint == 'main.client_sdk':
+        return
     if conn.is_closed():
         conn.connect(reuse_if_open=True)
 

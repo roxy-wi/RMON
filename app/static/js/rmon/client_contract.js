@@ -234,39 +234,19 @@ event.observed_at = new Date().toISOString();
 // The source page excludes query parameters and fragments.
 const pageUrl = location.origin + location.pathname;
 if (pageUrl.length <= 2048) event.page_url = pageUrl;
-${browserSender(url, key)}
 // Delivery runs independently of the measured operation.
-sendObservation(event).then(result => console.info('RMON delivery:', result))
+(${window.RmonSDK.deliver})(${literal(url)}, ${literal(key)}, event)
+  .then(result => console.info('RMON delivery:', result))
   .catch(error => console.warn('RMON delivery failed:', error.name));`;
     }
-    function browserSender(url, key) {
-        return `async function sendObservation(event) {
-  const body = JSON.stringify({schema_version: 1, project_key: ${literal(key)}, events: [event]});
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    let retryAfter = 0;
-    try {
-      const response = await fetch(${literal(url)}, {
-        method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
-        headers: {'Content-Type': 'application/json'},
-        body, signal: controller.signal
-      });
-      if (response.status === 200 || response.status === 202) return {accepted: true};
-      if (response.status !== 429 && response.status < 500) return {accepted: false, status: response.status};
-      const seconds = Number(response.headers.get('Retry-After'));
-      if (Number.isFinite(seconds)) retryAfter = Math.min(30000, Math.max(0, seconds * 1000));
-    } catch (error) {
-      if (!(error instanceof TypeError) && error.name !== 'AbortError') throw error;
-      // Network failures retry the same body and event_id.
-    } finally {
-      clearTimeout(timeout);
+    function sdkTag(src, config) {
+        const tag = document.createElement('script');
+        tag.src = new URL(src, location.href).href;
+        tag.setAttribute('defer', '');
+        tag.setAttribute('crossorigin', 'anonymous');
+        tag.setAttribute('referrerpolicy', 'no-referrer');
+        Object.assign(tag.dataset, config);
+        return tag.outerHTML;
     }
-    if (attempt < 3) await new Promise(resolve => setTimeout(resolve,
-      Math.max(retryAfter, 1000 * 2 ** attempt) + Math.random() * 500));
-  }
-  return {accepted: false, reason: 'retry_limit'};
-}`;
-    }
-    return {standard, identifier, number, validate, example, endpoint, snippet, literal, browserSender};
+    return {standard, identifier, number, validate, example, endpoint, snippet, literal, sdkTag};
 })();

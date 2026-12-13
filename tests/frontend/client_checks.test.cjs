@@ -2,7 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {JSDOM} = require('jsdom');
+const {JSDOM, ResourceLoader} = require('jsdom');
 const root = path.resolve(__dirname, '../..');
 const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/client-checks.html'), 'utf8');
 const code = name => fs.readFileSync(path.join(root, 'app/static/js/rmon', name + '.js'), 'utf8');
@@ -94,6 +94,7 @@ function page(t, options = {}) {
         for (const name of ['jquery-3.6.0.min.js', 'jquery-ui.min.js']) w.eval(fs.readFileSync(path.join(root, 'app/static/js', name), 'utf8'));
         w.jQuery('select').selectmenu(); w.jQuery('input[type=checkbox]').checkboxradio(); w.jQuery('button').button();
     }
+    w.eval(code('sdk-v1'));
     w.eval(code('client_contract')); w.eval(code('client_presets')); w.eval(code('client_checks')); w.RmonClientChecks.init();
     const get = id => d.getElementById('cc-' + id);
     const change = (id, value) => { get(id).value = value; get(id).dispatchEvent(new w.Event('change', {bubbles: true})); };
@@ -791,7 +792,7 @@ test('pagination disables repeat clicks and passes the server cursor', async t =
 
 test('browser example retries identical event bodies and stops on permanent errors', async t => {
     const dom = new JSDOM('', {url: 'http://rmon.test', runScripts: 'outside-only'}); t.after(() => dom.window.close());
-    const w = dom.window; w.eval(code('client_contract')); const calls = [], results = [];
+    const w = dom.window; w.eval(code('sdk-v1')); w.eval(code('client_contract')); const calls = [], results = [];
     const nativeTimeout = w.setTimeout.bind(w);
     w.setTimeout = (fn, delay) => nativeTimeout(fn, delay === 5000 ? delay : 0);
     w.console.info = (_message, result) => results.push(result); w.console.warn = () => assert.fail('Unexpected script failure');
@@ -911,8 +912,9 @@ for (const preset of ['page_load', 'http_reachability', 'javascript_errors', 'op
         const saved = ui.calls.find(call => call.method === 'POST' && call.route === '/1/checks').payload;
         assert.ok(ui.w.RmonClientPresets.compatible(preset, saved.definition));
         assert.deepEqual(Object.keys(saved.definition.metrics), Object.keys(definition.metrics));
-        assert.equal(ui.get('example-format').value, 'browser');
-        assert.ok(ui.get('example').textContent.startsWith('<script>'));
+        assert.equal(ui.get('example-format').value, 'sdk');
+        assert.ok(ui.get('example').textContent.startsWith('<script src="http://rmon.test/sdk/v1.js"'));
+        assert.equal(ui.get('sdk-usage').hidden, preset !== 'operation');
         ui.get('new-key').click();
         const keyForm = ui.get('key-form');
         assert.equal(keyForm.elements.allow_no_origin.checked, false);
@@ -928,6 +930,9 @@ for (const preset of ['page_load', 'http_reachability', 'javascript_errors', 'op
         assert.ok(ui.get('example-state').textContent.includes('key does not allow'));
         ui.input(ui.get('example-env'), 'production');
         assert.equal(ui.get('copy-example').disabled, false);
+        ui.change('example-format', 'browser');
+        assert.ok(ui.get('example').textContent.startsWith('<script>'));
+        assert.equal(ui.get('sdk-usage').hidden, true);
         if (['page_load', 'javascript_errors'].includes(preset)) {
             assert.ok([...ui.get('example-format').options].find(option => option.value === 'android').disabled);
         } else {
@@ -956,4 +961,125 @@ test('changed template metrics use custom measurements instead of an incompatibl
     await until(() => ui.get('example').textContent.includes('operation.duration'));
     assert.equal(ui.get('collector').value, '');
     assert.ok(ui.get('example-hint').textContent.includes('Example values'));
+});
+
+// Execute the generated tag in a separate site, without any of RMON's UI code.
+async function site(t, tag, beforeParse) {
+    const sources = [];
+    class SDKLoader extends ResourceLoader {
+        fetch(url) {
+            sources.push(url);
+            return Promise.resolve(Buffer.from(code('sdk-v1')));
+        }
+    }
+    const dom = new JSDOM('<!doctype html><head>' + tag + '</head>', {
+        url: 'https://store.test/cart?email=private#anchor', resources: new SDKLoader(),
+        runScripts: 'dangerously', beforeParse
+    });
+    t.after(() => dom.window.close());
+    await new Promise(resolve => dom.window.addEventListener('load', resolve, {once: true}));
+    assert.ok(sources.length > 0);
+    assert.ok(sources.every(src => src === 'http://rmon.test/sdk/v1.js'));
+    return dom.window;
+}
+
+test('SDK tag sends only real custom measurements to the chosen receiver', async t => {
+    const ui = page(t);
+    await until(() => ui.get('overview-rows').children.length);
+    ui.get('tab-connect').click();
+    await until(() => ui.get('example').textContent);
+    ui.change('example-format', 'sdk');
+    ui.input(ui.get('sending-key'), token);
+    ui.input(ui.get('endpoint'), 'https://collector.test/api/v1/client/events');
+    const env = 'staging"><img src=x onerror="alert(1)">&';
+    ui.input(ui.get('example-env'), env);
+    const tag = ui.get('example').textContent, calls = [];
+    const w = await site(t, tag, w => {
+        w.fetch = async (url, options) => { calls.push({url, ...options}); return json({}, 202); };
+    });
+    assert.equal(w.document.querySelector('img'), null);
+    assert.equal(w.document.scripts.length, 1);
+    assert.equal(w.document.scripts[0].crossOrigin, 'anonymous');
+    assert.equal(w.document.scripts[0].getAttribute('referrerpolicy'), 'no-referrer');
+    assert.equal(calls.length, 0);
+    const data = {metrics: {items: 7}, status: 'ok', context: {cached: false}, duration_ms: 15};
+    const result = await w.rmonChecks['catalog.load'](data);
+    assert.equal(result.accepted, true);
+    assert.equal(calls[0].url, 'https://collector.test/api/v1/client/events');
+    assert.equal(calls[0].credentials, 'omit');
+    assert.equal(calls[0].referrerPolicy, 'no-referrer');
+    const batch = JSON.parse(calls[0].body);
+    assert.equal(batch.project_key, token);
+    assert.equal(batch.schema_version, 1);
+    assert.equal(batch.events.length, 1);
+    const event = batch.events[0];
+    assert.equal(event.check, 'catalog.load');
+    assert.equal(event.definition_version, 1);
+    assert.equal(event.context.environment, env);
+    assert.equal(event.context.platform, 'browser');
+    assert.equal(event.page_url, 'https://store.test/cart');
+    assert.deepEqual(event.metrics, data.metrics);
+    assert.equal(event.context.cached, false);
+    assert.equal(ui.get('sdk-usage').hidden, false);
+    w.eval(ui.get('sdk-call').textContent);
+    assert.equal(calls.length, 2);
+    ui.change('example-format', 'json');
+    assert.equal(ui.get('sdk-usage').hidden, true);
+});
+
+test('SDK can install multiple checks after loading and ignores invalid settings', async t => {
+    const warnings = [], events = [];
+    const w = await site(t, '<script src="http://rmon.test/sdk/v1.js"></script>', w => {
+        w.console.warn = message => warnings.push(message);
+        w.fetch = async (_, options) => {
+            events.push(JSON.parse(options.body).events[0]);
+            return json({}, 202);
+        };
+    });
+    const config = {check: 'cart.items', key: token, endpoint: 'https://receiver.test/events'};
+    w.RmonSDK.install({...config, version: 0});
+    w.RmonSDK.install({...config, endpoint: 'invalid'});
+    w.RmonSDK.install({...config, key: 'invalid'});
+    assert.equal(w.rmonChecks, undefined);
+    assert.equal(warnings.length, 3);
+    assert.ok(warnings.every(message => !message.includes(token)));
+    w.RmonSDK.install(config);
+    w.RmonSDK.install({...config, check: 'cart.save', preset: 'operation'});
+    assert.equal((await w.rmonChecks['cart.items'](null)).accepted, false);
+    await w.rmonChecks['cart.items']({metrics: {items: 7}});
+    assert.equal(await w.rmonOperations['cart.save'](() => 42), 42);
+    assert.deepEqual(events.map(e => e.check), ['cart.items', 'cart.save']);
+    assert.equal(events[0].context.environment, 'production');
+    assert.equal(events[0].definition_version, 1);
+    assert.equal(events[1].status, 'ok');
+});
+
+test('SDK with multiple tags measures each check once and retries only delivery', async t => {
+    const ui = page(t);
+    const config = {key: token, endpoint: 'https://receiver.test/events', version: 3};
+    const tag = (check, preset) => ui.w.RmonClientContract.sdkTag('/sdk/v1.js', {...config, check, preset});
+    const pageTag = tag('catalog.load', 'page_load');
+    const calls = [];
+    const w = await site(t, pageTag + tag('shop.http', 'http_reachability') + pageTag, w => {
+        w.performance.getEntriesByType = type => type === 'navigation' ?
+            [{startTime: 0, loadEventEnd: 200, responseStart: 110}] : [];
+        const delay = w.setTimeout.bind(w);
+        w.setTimeout = (fn, ms) => delay(fn, ms === 5000 ? ms : 0);
+        w.fetch = async (url, options) => {
+            calls.push({url, ...options});
+            if (options.method === 'HEAD') return new Response(null, {status: 204});
+            return json({}, calls.filter(c => c.body === options.body).length === 1 ? 429 : 202);
+        };
+    });
+    await until(() => calls.length >= 5);
+    await settle();
+    assert.equal(calls.filter(c => c.method === 'HEAD').length, 1);
+    const bodies = calls.filter(c => c.method === 'POST').map(c => c.body);
+    assert.equal(bodies.length, 4);
+    const events = [...new Set(bodies)].map(body => JSON.parse(body).events[0]);
+    assert.equal(events.length, 2);
+    assert.equal(events.find(e => e.check === 'catalog.load').duration_ms, 200);
+    assert.equal(events.find(e => e.check === 'shop.http').metrics.http_status, 204);
+    assert.ok(events.every(e => e.definition_version === 3));
+    assert.equal(w.localStorage.length + w.sessionStorage.length, 0);
 });
