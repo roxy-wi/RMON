@@ -899,7 +899,7 @@ test('curl quotes apostrophes safely and has no spurious continuation characters
     assert.ok(snippet.includes('--retry-max-time 60'));
 });
 
-for (const preset of ['page_load', 'http_reachability', 'javascript_errors', 'operation']) {
+for (const preset of ['page_load', 'web_vitals', 'http_reachability', 'javascript_errors', 'operation']) {
     test('template creates a compatible check and offers a working collector: ' + preset, async t => {
         const ui = page(t);
         await until(() => ui.get('project').value === '1');
@@ -930,10 +930,20 @@ for (const preset of ['page_load', 'http_reachability', 'javascript_errors', 'op
         assert.ok(ui.get('example-state').textContent.includes('key does not allow'));
         ui.input(ui.get('example-env'), 'production');
         assert.equal(ui.get('copy-example').disabled, false);
-        ui.change('example-format', 'browser');
-        assert.ok(ui.get('example').textContent.startsWith('<script>'));
-        assert.equal(ui.get('sdk-usage').hidden, true);
-        if (['page_load', 'javascript_errors'].includes(preset)) {
+        if (preset === 'web_vitals') {
+            assert.match(ui.get('example').textContent, /data-preset="web_vitals"/);
+            assert.match(ui.get('example-hint').textContent, /INP/);
+            assert.equal(saved.definition.has_outcome, false);
+            assert.equal(saved.definition.duration, null);
+            assert.equal(saved.definition.primary_metric, 'lcp_ms');
+            assert.deepEqual(Object.keys(saved.definition.metrics), ['lcp_ms', 'inp_ms', 'cls']);
+            assert.ok([...ui.get('example-format').options].find(option => option.value === 'browser').disabled);
+        } else {
+            ui.change('example-format', 'browser');
+            assert.ok(ui.get('example').textContent.startsWith('<script>'));
+            assert.equal(ui.get('sdk-usage').hidden, true);
+        }
+        if (['page_load', 'web_vitals', 'javascript_errors'].includes(preset)) {
             assert.ok([...ui.get('example-format').options].find(option => option.value === 'android').disabled);
         } else {
             ui.change('example-format', 'dotnet');
@@ -952,6 +962,37 @@ for (const preset of ['page_load', 'http_reachability', 'javascript_errors', 'op
         assert.equal(ui.get('target-field').hidden, true);
     });
 }
+
+test('Web Vitals report rates p75, groups by device and keeps missing INP distinct from zero', async t => {
+    const ui = page(t, {language: 'ru'});
+    const def = ui.w.RmonClientPresets.create('web_vitals', k => k).definition;
+    const data = report();
+    data.metric = 'lcp_ms';
+    data.web_vitals = {lcp_ms: {p75: 2500, count: 3}, inp_ms: {p75: 500, count: 2}, cls: {p75: .251, count: 3}};
+    data.series[0].metric.p75 = 2500;
+    data.groups[0].metric.p75 = 2600;
+    ui.intercept(call => {
+        if (call.route.endsWith('/definitions')) return json({items: [{version: 1, definition: def}]});
+        if (call.route.endsWith('/report')) return json(data);
+    });
+    await until(() => ui.get('overview-rows').children.length);
+    ui.get('tab-report').click();
+    await until(() => ui.charts.length);
+    assert.equal(ui.get('report-group').value, 'device');
+    const cards = () => [...ui.get('stats').children].slice(1);
+    assert.deepEqual(cards().map(card => card.dataset.state), ['ready', 'running', 'failed']);
+    assert.match(cards()[1].textContent, /Требует улучшения/);
+    assert.equal(ui.charts.at(-1).data.datasets[1].data[0], 2500);
+    assert.equal(ui.get('series-percentile').textContent, '≈ p75');
+    assert.equal(ui.get('group-percentile').textContent, '≈ p75');
+    data.web_vitals.inp_ms = {p75: null, count: 0};
+    data.web_vitals.cls.p75 = 0;
+    ui.get('refresh').click();
+    await until(() => ui.charts.length === 2);
+    assert.equal(cards()[1].dataset.state, undefined);
+    assert.equal(cards()[1].querySelector('strong').textContent, '—');
+    assert.equal(cards()[2].querySelector('strong').textContent, '0');
+});
 
 test('changed template metrics use custom measurements instead of an incompatible collector', async t => {
     const ui = page(t); await until(() => ui.get('project').value === '1');

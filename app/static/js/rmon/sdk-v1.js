@@ -11,7 +11,9 @@
             try {
                 const response = await fetch(endpoint, {
                     method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
-                    headers: {'Content-Type': 'application/json'}, keepalive: true, body, signal: controller.signal
+                    // Avoid a CORS preflight while the visitor is leaving the page.
+                    headers: {'Content-Type': document.hidden ? 'text/plain' : 'application/json'},
+                    keepalive: true, body, signal: controller.signal
                 });
                 if (response.status === 200 || response.status === 202) return {accepted: true};
                 if (response.status !== 429 && response.status < 500) return {accepted: false, status: response.status};
@@ -42,7 +44,7 @@
             !/^rmon_pub_[A-Za-z0-9_-]{43}$/.test(key) || !/^[a-z][a-z0-9_.]{0,63}$/.test(check || '') ||
             !Number.isInteger(version) || version < 1 || version > 2147483647 ||
             !validURL(endpoint) || (target && !validURL(target)) ||
-            !['page_load', 'http_reachability', 'javascript_errors', 'operation', 'custom'].includes(preset)) {
+            !['page_load', 'web_vitals', 'http_reachability', 'javascript_errors', 'operation', 'custom'].includes(preset)) {
             console.warn('RMON: invalid check configuration.');
             return;
         }
@@ -61,14 +63,13 @@
             return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
         }
 
-        async function send(data) {
+        async function send(data, page = location.origin + location.pathname) {
             try {
                 const {metrics = {}, context = {}, duration_ms, status, error, sampling_probability} = data;
                 const event = {
                     event_id: uuid(), observed_at: new Date().toISOString(), check, definition_version: version,
                     metrics, context: {...context, environment, platform}, duration_ms, status, error, sampling_probability
                 };
-                const page = location.origin + location.pathname;
                 if (page.length <= 2048 && /^https?:$/.test(location.protocol)) event.page_url = page;
                 const result = await deliver(endpoint, key, event);
                 if (!result.accepted) console.warn('RMON: measurement delivery failed.');
@@ -81,7 +82,7 @@
 
         if (preset === 'custom') {
             window.rmonChecks ||= Object.create(null);
-            window.rmonChecks[check] = send;
+            window.rmonChecks[check] = data => send(data);
             return;
         }
         if (preset === 'operation') {
@@ -114,6 +115,39 @@
         const agent = navigator.userAgent || '';
         const device = /iPad|Tablet/i.test(agent) || (/Macintosh/i.test(agent) && navigator.maxTouchPoints > 1)
             ? 'tablet' : /Mobi|Android/i.test(agent) ? 'mobile' : 'desktop';
+        if (preset === 'web_vitals') {
+            if (!window.PerformanceObserver) return;
+            const page = location.origin + location.pathname;
+            import('./web-vitals-6.2.3.js').then(({onLCP, onINP, onCLS}) => {
+                let metrics = {};
+                const sent = new Set();
+                function record(name, value) {
+                    if (!sent.has(name) && Number.isFinite(value) && value >= 0) metrics[name] = value;
+                }
+                onLCP(metric => record('lcp_ms', metric.value));
+                // A pending interaction may finish in the visibilitychange handler itself.
+                onINP(metric => record('inp_ms', metric.value), {reportAllChanges: true});
+                onCLS(metric => record('cls', metric.value));
+                // The library finalizes metrics in the capture phase. Each metric
+                // contributes at most one sample per visit, even across tab switches.
+                document.addEventListener('visibilitychange', () => {
+                    if (!document.hidden || !Object.keys(metrics).length) return;
+                    for (const name of Object.keys(metrics)) sent.add(name);
+                    send({metrics, context: {device}}, page);
+                    metrics = {};
+                });
+                window.addEventListener('pageshow', event => {
+                    if (event.persisted) {
+                        sent.clear();
+                        metrics = {};
+                    }
+                });
+            }).catch(() => {
+                window.rmonInstalledChecks.delete(identity);
+                console.warn('RMON: Web Vitals unavailable.');
+            });
+            return;
+        }
         function pageLoad() {
             const nav = performance.getEntriesByType?.('navigation')[0];
             if (!nav || !(nav.loadEventEnd > 0)) return;

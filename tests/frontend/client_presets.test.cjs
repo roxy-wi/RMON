@@ -115,13 +115,49 @@ test('operation collector preserves return values and original exceptions with c
     assert.equal(new Set(c.events().map(event => event.event_id)).size, 4);
 });
 
+test('Web Vitals sends the latest available values once per visit, including a late interaction', async t => {
+    const c = collector(t), w = c.w;
+    const observers = {};
+    w.PerformanceObserver = class {};
+    w.vitals = {
+        onLCP(fn) { observers.lcp = fn; },
+        onINP(fn, options) { if (options.reportAllChanges) observers.inp = fn; },
+        onCLS(fn) { observers.cls = fn; }
+    };
+    const sdk = fs.readFileSync(path.join(root, 'app/static/js/rmon/sdk-v1.js'), 'utf8');
+    w.eval(sdk.replace("import('./web-vitals-6.2.3.js')", 'Promise.resolve(window.vitals)'));
+    const config = {preset: 'web_vitals', key: token, endpoint: 'https://receiver.test/events', check: 'web.vitals'};
+    w.RmonSDK.install(config);
+    w.RmonSDK.install(config);
+    await until(() => observers.cls);
+    const hide = () => w.document.dispatchEvent(new w.Event('visibilitychange'));
+    hide();
+    assert.equal(c.calls.length, 0);
+    observers.lcp({value: 1000, entries: ['private']});
+    observers.cls({value: 0});
+    w.history.pushState({}, '', '/other?private');
+    hide();
+    observers.cls({value: .25});
+    observers.inp({value: 90});
+    observers.inp({value: 120});
+    hide();
+    hide();
+    assert.deepEqual(c.events().map(e => e.metrics), [{lcp_ms: 1000, cls: 0}, {inp_ms: 120}]);
+    assert.ok(c.events().every(e => e.page_url === 'https://shop.test/catalog' && e.context.device === 'desktop'));
+    assert.ok(c.calls.every(call => call.keepalive && call.headers['Content-Type'] === 'text/plain'));
+    w.dispatchEvent(new w.PageTransitionEvent('pageshow', {persisted: true}));
+    observers.lcp({value: 200});
+    hide();
+    assert.deepEqual(c.events()[2].metrics, {lcp_ms: 200});
+});
+
 test('template compatibility tolerates labels but rejects modified required fields and bounds', t => {
     const c = collector(t);
     for (const item of c.preset.list) {
         const definition = clone(c.preset.create(item.id, key => key).definition);
         c.w.RmonClientContract.validate(definition);
         assert.ok(c.preset.compatible(item.id, definition));
-        const metric = definition.duration || definition.metrics.errors;
+        const metric = definition.duration || definition.metrics[definition.primary_metric];
         metric.label = 'Custom label'; assert.ok(c.preset.compatible(item.id, definition));
         metric.maximum = 50; assert.equal(c.preset.compatible(item.id, definition), false);
     }

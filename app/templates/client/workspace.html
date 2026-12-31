@@ -1,4 +1,4 @@
-<section id="client-checks" class="cc" data-sdk="{{ url_for('main.client_sdk') }}" data-can-edit="{{ 'true' if can_edit else 'false' }}" data-api="{{ url_for('api_v1_0_main.client.projects') }}">
+<section id="client-checks" class="cc" data-sdk="{{ url_for('main.client_sdk', filename='sdk-v1.js') }}" data-can-edit="{{ 'true' if can_edit else 'false' }}" data-api="{{ url_for('api_v1_0_main.client.projects') }}">
     <script id="cc-strings" type="application/json">{{ c|tojson }}</script>
     <script id="cc-receiver-strings" type="application/json">{{ lang.receivers|tojson }}</script>
     {% include 'client/preset_labels.html' %}
@@ -65,12 +65,12 @@
                 <div id="cc-stats" class="cc-stats"></div>
                 <p id="cc-report-quality" class="cc-muted"></p>
                 <div class="host-card cc-card cc-chart-card"><h3 id="cc-chart-title">{{ c.timeline }}</h3><p id="cc-chart-empty" class="cc-muted" hidden>{{ c.no_data_hint }}</p><div class="cc-chart"><canvas id="cc-chart" role="img" aria-label="{{ c.timeline }}"></canvas></div>
-                    <details><summary>{{ c.table_view }}</summary><div class="cc-table-wrap" tabindex="0" role="region" aria-label="{{ c.table_view }}"><table class="cc-table"><thead><tr><th>{{ c.time }}</th><th>{{ c.observations }}</th><th>{{ c.metric_count }}</th><th>≈ p50</th><th>≈ p95</th><th>≈ p99</th></tr></thead><tbody id="cc-series-rows"></tbody></table></div></details>
+                    <details><summary>{{ c.table_view }}</summary><div class="cc-table-wrap" tabindex="0" role="region" aria-label="{{ c.table_view }}"><table class="cc-table"><thead><tr><th>{{ c.time }}</th><th>{{ c.observations }}</th><th>{{ c.metric_count }}</th><th>≈ p50</th><th id="cc-series-percentile">≈ p95</th><th>≈ p99</th></tr></thead><tbody id="cc-series-rows"></tbody></table></div></details>
                 </div>
                 <p class="cc-muted">{{ c.percentile_note }}</p>
                 <p id="cc-sampling" class="cc-muted"></p>
                 <p class="cc-muted">{{ c.chart_gap_hint }}</p>
-                <div id="cc-groups" class="host-card cc-card" hidden><h3>{{ c.groups }}</h3><div class="cc-table-wrap" tabindex="0" role="region" aria-label="{{ c.groups }}"><table class="cc-table"><thead><tr><th>{{ c.group }}</th><th>{{ c.observations }}</th><th>{{ c.error_rate }}</th><th>{{ c.metric_count }}</th><th>≈ p95</th></tr></thead><tbody id="cc-group-rows"></tbody></table></div><p id="cc-omitted" class="cc-muted"></p></div>
+                <div id="cc-groups" class="host-card cc-card" hidden><h3>{{ c.groups }}</h3><div class="cc-table-wrap" tabindex="0" role="region" aria-label="{{ c.groups }}"><table class="cc-table"><thead><tr><th>{{ c.group }}</th><th>{{ c.observations }}</th><th>{{ c.error_rate }}</th><th>{{ c.metric_count }}</th><th id="cc-group-percentile">≈ p95</th></tr></thead><tbody id="cc-group-rows"></tbody></table></div><p id="cc-omitted" class="cc-muted"></p></div>
             </div>
         </section>
         <section id="cc-panel-connect" role="tabpanel" aria-labelledby="cc-tab-connect" hidden>

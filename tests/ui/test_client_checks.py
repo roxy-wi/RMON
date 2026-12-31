@@ -35,6 +35,7 @@ def test_client_workspace_renders_localized_controls_and_navigation(client, auth
     assert 'data-can-edit="true"' in text
     assert 'cc-preset-labels' in text
     assert strings['preset_page_load_name']
+    assert strings['preset_web_vitals_name'] == 'Web Vitals'
     assert strings['preset_http_reachability_metric_duration_ms']
     assert {'cc-template', 'cc-collector', 'cc-target', 'cc-example-hint'} <= set(Document(text).ids)
     assert strings['custom_template'] in text
@@ -52,6 +53,11 @@ def test_browser_sdk_is_public_cacheable_and_independent_of_the_database(client,
         pytest.fail('Loading the SDK should not require a database connection')
 
     monkeypatch.setattr(conn, 'connect', unexpected_connection)
+    module = client.get('/sdk/web-vitals-6.2.3.js', headers={'Origin': 'https://shop.example'})
+    assert module.status_code == 200
+    assert module.headers['Access-Control-Allow-Origin'] == '*'
+    assert module.mimetype == 'text/javascript'
+    assert all(name in module.data for name in (b'onCLS', b'onINP', b'onLCP'))
     response = client.get('/sdk/v1.js', headers={'Origin': 'https://shop.example'})
     assert response.status_code == 200
     assert response.mimetype == 'text/javascript'
@@ -59,6 +65,7 @@ def test_browser_sdk_is_public_cacheable_and_independent_of_the_database(client,
     assert response.cache_control.public and response.cache_control.max_age > 0
     assert 'Set-Cookie' not in response.headers
     assert b'document.currentScript' in response.data
+    assert b"import('./web-vitals-6.2.3.js')" in response.data
     assert client.get('/sdk/v1.js', headers={'If-None-Match': response.headers['ETag']}).status_code == 304
 
 

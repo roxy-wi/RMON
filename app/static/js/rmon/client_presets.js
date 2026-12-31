@@ -4,6 +4,7 @@ window.RmonClientPresets = (() => {
     const contract = window.RmonClientContract;
     const list = [
         {id: 'page_load', code: 'page.load', formats: ['browser']},
+        {id: 'web_vitals', code: 'web.vitals', formats: []},
         {id: 'http_reachability', code: 'http.reachability', formats: ['browser', 'dotnet', 'android']},
         {id: 'javascript_errors', code: 'javascript.errors', formats: ['browser']},
         {id: 'operation', code: 'operation.duration', formats: ['browser', 'dotnet', 'android']}
@@ -12,14 +13,19 @@ window.RmonClientPresets = (() => {
         const preset = list.find(item => item.id === id);
         const label = suffix => t('preset_' + id + '_' + suffix);
         const metric = (name, unit = 'ms', type = 'number') => ({label: label('metric_' + name), type, unit, minimum: 0, required: false});
-        const definition = {has_outcome: id !== 'page_load' && id !== 'javascript_errors',
+        const definition = {has_outcome: ['http_reachability', 'operation'].includes(id),
             duration: {...metric('duration_ms'), required: true}, metrics: {}, context: {}, primary_metric: 'duration_ms'};
         if (id === 'page_load') {
             for (const name of ['ttfb_ms', 'server_wait_ms', 'dns_ms', 'tcp_ms', 'tls_ms', 'download_ms', 'dom_ready_ms', 'fcp_ms']) definition.metrics[name] = metric(name);
             definition.metrics.transfer_bytes = metric('transfer_bytes', 'bytes', 'integer');
         }
+        if (id === 'web_vitals') {
+            definition.duration = null;
+            definition.primary_metric = 'lcp_ms';
+            definition.metrics = {lcp_ms: metric('lcp_ms'), inp_ms: metric('inp_ms'), cls: metric('cls', 'score')};
+        }
         if (id === 'http_reachability') definition.metrics.http_status = {...metric('http_status', 'code', 'integer'), maximum: 599};
-        if (id === 'page_load' || id === 'http_reachability') {
+        if (['page_load', 'web_vitals', 'http_reachability'].includes(id)) {
             definition.context.device = {label: label('context_device'), type: 'enum', values: ['desktop', 'tablet', 'mobile'], filterable: true};
         }
         if (id === 'javascript_errors') {

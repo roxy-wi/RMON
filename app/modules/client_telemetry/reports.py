@@ -9,7 +9,9 @@ from psycopg2.errors import QueryCanceled
 
 from app.modules.client_telemetry import service
 from app.modules.client_telemetry.contract import MINUTE_US, AGGREGATE_DAYS
-from app.modules.client_telemetry.distributions import ALGORITHM, describe_report, empty_report, merge_state
+from app.modules.client_telemetry.distributions import (
+    ALGORITHM, describe_report, empty_metric, empty_report, merge_metric, merge_state, percentile,
+)
 from app.modules.client_telemetry.models import (
     ClientDefinition, ClientDirtyInterval, ClientRollup, ClientSegment, ClientSegmentDimension,
 )
@@ -21,6 +23,7 @@ MAX_ROWS = 20000
 MAX_POINTS = 1500
 MAX_GROUPS = 256
 REPORT_SECONDS = 10
+WEB_VITALS = {'lcp_ms': 'ms', 'inp_ms': 'ms', 'cls': 'score'}
 
 
 @contextmanager
@@ -145,6 +148,13 @@ def iso_minute(minute):
     return datetime.fromtimestamp(minute * 60, timezone.utc).isoformat().replace('+00:00', 'Z')
 
 
+def _describe(state, vitals):
+    result = describe_report(state)
+    if vitals:
+        result['metric']['p75'] = percentile(state['metric'], .75)
+    return result
+
+
 def build(check, args, *, include_series=True, budget=None):
     """Caller opens snapshot() around the entire response, including overviews."""
     budget = budget or Budget()
@@ -191,6 +201,9 @@ def build(check, args, *, include_series=True, budget=None):
         else:
             condition &= ClientSegment.id.in_(matches.where(ClientSegmentDimension.value_hash == fingerprint(value)))
     totals, points, groups = empty_report(), {}, {}
+    vitals = {}
+    if not latest.has_outcome and not latest.duration and {k: v.unit for k, v in latest.metrics.items()} == WEB_VITALS:
+        vitals = {name: empty_metric() for name in WEB_VITALS}
     cursor_minute, cursor_id = start, 0
     while True:
         budget.check()
@@ -206,6 +219,10 @@ def build(check, args, *, include_series=True, budget=None):
             if row.algorithm != ALGORITHM:
                 raise service.TelemetryError(409, 'unsupported_aggregate', 'Update RMON to read this aggregate format')
             merge_state(totals, row.state, metric, outcome)
+            for name, histogram in vitals.items():
+                values = row.state['metrics']['all'].get(name)
+                if values:
+                    merge_metric(histogram, values)
             if include_series:
                 bucket = start + ((row.segment.minute - start) // step) * step
                 merge_state(points.setdefault(bucket, empty_report()), row.state, metric, outcome)
@@ -227,8 +244,10 @@ def build(check, args, *, include_series=True, budget=None):
             'unit': metrics[metric].unit if metric else None,
             'metric_outcome': outcome, 'filters': filters, 'group_by': group_by,
             'state': 'processing' if not aggregation['complete'] else ('ready' if totals['observations'] else 'no_data'),
-            'aggregation': aggregation, 'summary': describe_report(totals),
-            'series': [{'at': iso_minute(minute), **describe_report(points.get(minute, empty_report()))}
+            'aggregation': aggregation, 'summary': _describe(totals, vitals),
+            'web_vitals': {name: {'p75': percentile(histogram, .75), 'count': histogram['count']}
+                           for name, histogram in vitals.items()},
+            'series': [{'at': iso_minute(minute), **_describe(points.get(minute, empty_report()), vitals)}
                        for minute in range(start, end, step)] if include_series else [],
-            'groups': [{'value': value, **describe_report(state)} for value, state in ranked[:limit]],
+            'groups': [{'value': value, **_describe(state, vitals)} for value, state in ranked[:limit]],
             'groups_truncated': bool(omitted), 'omitted_group_observations': sum(state['observations'] for _, state in omitted)}

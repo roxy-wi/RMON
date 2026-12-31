@@ -295,7 +295,8 @@ window.RmonClientChecks = (() => {
                 if (report.summary.outcomes) values.append(el('span', t('error_rate') + ': ' + percent(report.summary.error_rate)));
                 const metric = metricLabel(check, report.metric, report.metric_label) || (report.metric === 'duration_ms' ? t('duration') : report.metric) || '—';
                 const measured = el('div', null, 'host-block cc-check-measurement');
-                measured.append(el('span', metric + ' · ≈ p95'), el('strong', measurement(report.summary.metric.p95, report.unit)));
+                const percentile = report.web_vitals?.[report.metric] ? 'p75' : 'p95';
+                measured.append(el('span', metric + ' · ≈ ' + percentile), el('strong', measurement(report.summary.metric[percentile], report.unit)));
                 values.append(el('span', t(report.state), 'cc-check-state'));
                 card.append(head, measured, values);
                 return card;
@@ -342,7 +343,8 @@ window.RmonClientChecks = (() => {
             options($('report-metric'), Object.entries(state.metrics).map(([key, field]) => [key, metricLabel(state.checks.get(state.check), key, field.label) + ' (' + field.unit + ')']),
                 previous?.metric || latest.primary_metric || (latest.duration ? 'duration_ms' : Object.keys(latest.metrics)[0]));
             if (!$('report-metric').options.length) $('report-metric').append(option('', t('none')));
-            options($('report-group'), [['', t('none')], ...Object.entries(state.fields).map(([key, field]) => [key, field.label])], previous ? previous.group : 'platform');
+            const defaultGroup = presets.compatible('web_vitals', latest) && state.fields.device ? 'device' : 'platform';
+            options($('report-group'), [['', t('none')], ...Object.entries(state.fields).map(([key, field]) => [key, field.label])], previous ? previous.group : defaultGroup);
             $('report-outcome').disabled = !latest.has_outcome;
             defaultOutcome();
             if (previous && previous.metric === $('report-metric').value && latest.has_outcome) $('report-outcome').value = previous.outcome;
@@ -383,6 +385,17 @@ window.RmonClientChecks = (() => {
             return result;
         }
         function stat(label, value) { const item = el('div', null, 'host-card cc-stat'); item.append(el('span', label), el('strong', value)); return item; }
+        function vitalCard(name, data, good, fair) {
+            const card = stat(name + ' · ≈ p75', measurement(data.p75, name === 'CLS' ? '' : 'ms'));
+            if (data.count) {
+                const rating = data.p75 <= good ? 'good' : data.p75 <= fair ? 'fair' : 'poor';
+                card.dataset.state = {good: 'ready', fair: 'running', poor: 'failed'}[rating];
+                card.append(el('span', t('vitals_' + rating) + ' · ' + t('metric_count') + ': ' + number(data.count)));
+            } else {
+                card.append(el('span', t('no_data')));
+            }
+            return card;
+        }
         function updateChartTheme() {
             const chart = state.chart;
             if (!chart) return;
@@ -411,19 +424,28 @@ window.RmonClientChecks = (() => {
             const data = await request(projectPath('/checks/' + state.check + '/report?' + new URLSearchParams(query)), {signal});
             $('report-state').textContent = t(data.state === 'no_data' ? 'no_data_hint' : data.state === 'processing' ? 'processing_hint' : 'minute_hint');
             const summary = data.summary, metric = summary.metric;
-            $('stats').replaceChildren(stat(t('observations'), number(summary.observations)), stat(t('error_rate'), percent(summary.error_rate)),
-                stat(t('metric_count'), number(metric.count)), stat('≈ p95', measurement(metric.p95, data.unit)),
-                stat(t('mean'), measurement(metric.mean, data.unit)), stat(t('minimum'), measurement(metric.min, data.unit)),
-                stat(t('maximum'), measurement(metric.max, data.unit)), stat(t('errors'), summary.outcomes ? number(summary.errors) : '—'));
+            const vitals = data.web_vitals;
+            const percentile = vitals?.lcp_ms ? 'p75' : 'p95';
+            if (vitals?.lcp_ms) {
+                $('stats').replaceChildren(stat(t('observations'), number(summary.observations)),
+                    vitalCard('LCP', vitals.lcp_ms, 2500, 4000), vitalCard('INP', vitals.inp_ms, 200, 500),
+                    vitalCard('CLS', vitals.cls, .1, .25));
+            } else {
+                $('stats').replaceChildren(stat(t('observations'), number(summary.observations)), stat(t('error_rate'), percent(summary.error_rate)),
+                    stat(t('metric_count'), number(metric.count)), stat('≈ p95', measurement(metric.p95, data.unit)),
+                    stat(t('mean'), measurement(metric.mean, data.unit)), stat(t('minimum'), measurement(metric.min, data.unit)),
+                    stat(t('maximum'), measurement(metric.max, data.unit)), stat(t('errors'), summary.outcomes ? number(summary.errors) : '—'));
+            }
+            $('series-percentile').textContent = $('group-percentile').textContent = '≈ ' + percentile;
             $('report-quality').textContent = t('last_received') + ': ' + date(data.aggregation.last_received_us) + ' · ' +
                 t('last_processed') + ': ' + date(data.aggregation.last_processed_us) + ' · ' + t('lag') + ': ' + number(data.aggregation.lag_seconds);
             $('sampling').textContent = t('sampling') + ': ' + percent(summary.sampling.min_probability) + ' – ' + percent(summary.sampling.max_probability) + '. ' + t('sampling_hint');
             $('series-rows').replaceChildren(...data.series.map(point => row([date(point.at), number(point.observations), number(point.metric.count),
-                measurement(point.metric.p50, data.unit), measurement(point.metric.p95, data.unit), measurement(point.metric.p99, data.unit)])));
+                measurement(point.metric.p50, data.unit), measurement(point.metric[percentile], data.unit), measurement(point.metric.p99, data.unit)])));
             $('groups').hidden = !data.group_by;
             $('group-rows').replaceChildren(...data.groups.map(group => row([
                 group.value === null ? t('missing') : data.group_by === 'country' ? country(group.value) : typeof group.value === 'boolean' ? t(String(group.value)) : group.value,
-                number(group.observations), percent(group.error_rate), number(group.metric.count), measurement(group.metric.p95, data.unit)])));
+                number(group.observations), percent(group.error_rate), number(group.metric.count), measurement(group.metric[percentile], data.unit)])));
             $('omitted').textContent = data.groups_truncated ? t('omitted') + ': ' + number(data.omitted_group_observations) : '';
             $('chart-title').textContent = metricLabel(state.checks.get(state.check), data.metric, data.metric_label || state.metrics[data.metric]?.label) || t('timeline');
             $('chart-empty').hidden = Boolean(metric.count);
@@ -431,7 +453,7 @@ window.RmonClientChecks = (() => {
             state.chart?.destroy(); state.chart = null;
             if (window.Chart) {
                 state.chart = new Chart($('chart'), {type: 'line', data: {labels: data.series.map(point => date(point.at)),
-                    datasets: ['p50', 'p95', 'p99'].map(key => ({label: '≈ ' + key + (data.unit ? ' (' + data.unit + ')' : ''),
+                    datasets: ['p50', percentile, 'p99'].map(key => ({label: '≈ ' + key + (data.unit ? ' (' + data.unit + ')' : ''),
                         data: data.series.map(point => point.metric[key]),
                         // With gaps, a lone value has no line segment. Keep its marker visible even in long reports.
                         pointRadius: context => {
@@ -509,7 +531,7 @@ window.RmonClientChecks = (() => {
             $('sdk-call').textContent = '';
             const sendingKey = validKey ? key : 'YOUR_SENDING_KEY';
             if (format === 'sdk') {
-                $('example-hint').textContent = t('install_sdk');
+                $('example-hint').textContent = t('install_sdk') + (preset?.id === 'web_vitals' ? ' ' + t('preset_web_vitals_description') : '');
                 if (!ready) return;
                 const config = {key: sendingKey, check: check.code, version: last.version,
                     preset: preset?.id || 'custom', endpoint, environment, platform};

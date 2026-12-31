@@ -38,10 +38,11 @@ def client_checks():
     return response
 
 
-@bp.get('/sdk/v1.js')
-def client_sdk():
-    """Serve the same cacheable browser SDK to every site."""
-    response = send_from_directory(app.static_folder, 'js/rmon/sdk-v1.js',
+@bp.get('/sdk/v1.js', defaults={'filename': 'sdk-v1.js'})
+@bp.get('/sdk/web-vitals-6.2.3.js', defaults={'filename': 'web-vitals-6.2.3.js'})
+def client_sdk(filename):
+    """Serve the public SDK and its optional Web Vitals module."""
+    response = send_from_directory(app.static_folder, 'js/rmon/' + filename,
                                    mimetype='text/javascript', max_age=3600)
     response.headers['Access-Control-Allow-Origin'] = '*'
     response.headers['Cross-Origin-Resource-Policy'] = 'cross-origin'

@@ -191,6 +191,41 @@ def test_report_reads_published_histograms_and_groups(client, setup, published):
     assert report(client, setup, filters=json.dumps({'platform': 'android'})).get_json()['summary']['observations'] == 2
 
 
+def test_web_vitals_merge_samples_before_computing_p75(client, setup):
+    definition = ClientDefinition.get(ClientDefinition.check == setup['check'])
+    definition.definition = {
+        'has_outcome': False, 'primary_metric': 'lcp_ms',
+        'metrics': {name: {'label': name, 'unit': unit} for name, unit in reports.WEB_VITALS.items()},
+        'context': {'device': {'label': 'Device', 'filterable': True}},
+    }
+    definition.save()
+    minute = service.database_us() // 60000000 - 2
+    for device, values in [('mobile', [100, 200, 300]), ('desktop', [5000])]:
+        dimensions = {'device': device}
+        segment = ClientSegment.create(definition=definition.id, minute=minute,
+                                       signature=fingerprint(dimensions), dimensions=dimensions)
+        ClientSegmentDimension.create(segment=segment.id, name='device', value_hash=fingerprint(device))
+        state = distributions.empty_state()
+        for value in values:
+            metrics = {'lcp_ms': value, 'cls': 0}
+            if device == 'desktop':
+                metrics['inp_ms'] = 80
+            distributions.add_event(state, {'metrics': metrics})
+        ClientRollup.create(segment=segment.id, generation=1, algorithm=distributions.ALGORITHM, state=state)
+
+    result = report(client, setup, group_by='device').get_json()
+    vitals = result['web_vitals']
+    assert vitals['lcp_ms'] == {'p75': pytest.approx(300, rel=.023), 'count': 4}
+    assert vitals['cls'] == {'p75': 0, 'count': 4}
+    assert vitals['inp_ms'] == {'p75': 80, 'count': 1}
+    assert result['summary']['metric']['p75'] == vitals['lcp_ms']['p75']
+    assert result['groups'][1]['metric']['p75'] == 5000
+    assert [p['metric']['p75'] for p in result['series'] if p['observations']] == [vitals['lcp_ms']['p75']]
+    mobile = report(client, setup, metric='inp_ms', filters=json.dumps({'device': 'mobile'})).get_json()
+    assert mobile['web_vitals']['inp_ms'] == {'p75': None, 'count': 0}
+    assert mobile['summary']['metric']['p75'] is None
+
+
 @pytest.mark.parametrize('last_error', [None, 'aggregation_failed'])
 def test_pending_recomputation_is_visible_without_losing_published_data(client, setup, published, last_error):
     ClientDirtyInterval.update(pending=True, generation=2, last_error=last_error).where(ClientDirtyInterval.id == published.id).execute()
